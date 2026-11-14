@@ -14,6 +14,7 @@
  *          and XAML-Island-aware hit-testing for external horizontal scroll wheels.
  *      - Swipe Left-to-Right (Swipe Right, dX > 0) -> Navigate Back (APPCOMMAND_BROWSER_BACKWARD).
  *      - Swipe Right-to-Left (Swipe Left, dX < 0)  -> Navigate Forward (APPCOMMAND_BROWSER_FORWARD).
+ *      - Chrome-Style Floating Visual Swipe Indicator (Circular Blue Badge + Chevron Pop/Fade Animation).
  *   4. Independent Keyboard Shortcuts (Each individually On/Off toggleable & persisted in HKCU):
  *      - F1 -> Alt + Tab (atomic press & release quick switch)
  *      - F9 / F10 -> Virtual Desktop Left / Right (Ctrl + Win + Left / Right)
@@ -22,13 +23,15 @@
  *   6. Bottom corners & bottom edge remain 100% untouched stock Windows native behavior.
  *
  * Compilation (.NET Framework 4.8 Built-in Compiler):
- *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /out:HotCorners.exe HotCorners.cs
+ *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /win32icon:HotCorners.ico /out:HotCorners.exe HotCorners.cs
  */
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -53,6 +56,7 @@ namespace HotCornersDaemon
         private const string REG_VAL_TOPLEFT_ON = "TopLeftEnabled";
         private const string REG_VAL_SCROLL_ON = "TaskViewScrollEnabled";
         private const string REG_VAL_EXPLORER_SWIPE_ON = "ExplorerSwipeNavEnabled";
+        private const string REG_VAL_EXPLORER_SWIPE_ANIM = "ExplorerSwipeAnimEnabled";
         private const string REG_VAL_F1_ALTTAB = "ShortcutF1AltTab";
         private const string REG_VAL_F9F10_VD = "ShortcutF9F10Desktop";
         private const string REG_VAL_VOL_ARROWS = "ShortcutVolArrows";
@@ -61,6 +65,7 @@ namespace HotCornersDaemon
         private static bool _enableTopLeft = true;
         private static bool _enableTaskViewScroll = true;
         private static bool _enableExplorerSwipe = true;
+        private static bool _enableExplorerSwipeAnim = true;
         private static bool _enableF1AltTab = true;
         private static bool _enableF9F10Desktop = true;
         private static bool _enableVolArrows = false;
@@ -147,6 +152,16 @@ namespace HotCornersDaemon
         private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
+        // Layered Window & GDI Constants for Chrome Swipe Indicator
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        private const byte AC_SRC_OVER = 0x00;
+        private const byte AC_SRC_ALPHA = 0x01;
+        private const uint ULW_ALPHA = 0x02;
+
         // Raw Input & HID Precision Touchpad Constants
         private const ushort HID_USAGE_PAGE_GENERIC = 0x0001;
         private const ushort HID_USAGE_PAGE_DIGITIZER = 0x000D;
@@ -174,6 +189,23 @@ namespace HotCornersDaemon
         {
             public int X;
             public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SIZE
+        {
+            public int cx;
+            public int cy;
+            public SIZE(int w, int h) { cx = w; cy = h; }
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -442,6 +474,30 @@ namespace HotCornersDaemon
         private static extern uint GetRawInputDeviceInfo(
             IntPtr hDevice, uint uiCommand, IntPtr pData, ref uint pcbSize);
 
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool UpdateLayeredWindow(
+            IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pptSrc, uint crKey,
+            [In] ref BLENDFUNCTION pblend, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+
         [DllImport("hid.dll", SetLastError = true)]
         private static extern int HidP_GetCaps(IntPtr PreparsedData, out HIDP_CAPS Capabilities);
 
@@ -516,9 +572,12 @@ namespace HotCornersDaemon
         private static MenuItem _menuAltTabPopup;
         private static MenuItem _menuScrollDesktops;
         private static MenuItem _menuExplorerSwipe;
+        private static MenuItem _menuExplorerSwipeAnim;
         private static MenuItem _menuF1AltTab;
         private static MenuItem _menuF9F10Desktop;
         private static MenuItem _menuVolArrows;
+
+        private static SystemEventListenerWindow _listenerWindow;
 
         // ============================================================
         // 4. PRECISION TOUCHPAD RAW INPUT ENGINE STATE (ZERO-ALLOC)
@@ -663,6 +722,7 @@ namespace HotCornersDaemon
                     _enableTopLeft = ReadBoolPref(key, REG_VAL_TOPLEFT_ON, true);
                     _enableTaskViewScroll = ReadBoolPref(key, REG_VAL_SCROLL_ON, true);
                     _enableExplorerSwipe = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_ON, true);
+                    _enableExplorerSwipeAnim = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_ANIM, true);
                     _enableF1AltTab = ReadBoolPref(key, REG_VAL_F1_ALTTAB, true);
                     _enableF9F10Desktop = ReadBoolPref(key, REG_VAL_F9F10_VD, true);
                     _enableVolArrows = ReadBoolPref(key, REG_VAL_VOL_ARROWS, false);
@@ -886,10 +946,339 @@ namespace HotCornersDaemon
                 {
                 }
             });
+
+            // Trigger Chrome-style visual swipe indicator
+            if (_enableExplorerSwipeAnim)
+            {
+                SwipeIndicatorOverlay.Show(targetHwnd, goForward);
+            }
         }
 
         // ============================================================
-        // 8. ENGINE 1: RAW INPUT HID PRECISION TOUCHPAD SINK (WM_INPUT)
+        // 8. CHROME-STYLE FLOATING VISUAL SWIPE INDICATOR (ANIMATION OVERLAY)
+        // ============================================================
+        private sealed class SwipeIndicatorForm : Form
+        {
+            public SwipeIndicatorForm()
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                TopMost = true;
+                Size = new Size(80, 80);
+            }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                    return cp;
+                }
+            }
+
+            protected override bool ShowWithoutActivation
+            {
+                get { return true; }
+            }
+        }
+
+        private static class SwipeIndicatorOverlay
+        {
+            private static SwipeIndicatorForm _form;
+            private static System.Windows.Forms.Timer _timer;
+            private static readonly Stopwatch _animStopwatch = new Stopwatch();
+
+            private static bool _goForward;
+            private static int _startX;
+            private static int _endX;
+            private static int _targetY;
+            private const int BADGE_SIZE = 80;
+            private const float TOTAL_ANIM_MS = 320f;
+
+            public static void Initialize()
+            {
+                try
+                {
+                    if (_form == null)
+                    {
+                        _form = new SwipeIndicatorForm();
+                        IntPtr handle = _form.Handle; // Ensure window handle is created
+                        ShowWindow(handle, SW_HIDE);
+
+                        _timer = new System.Windows.Forms.Timer { Interval = 15 };
+                        _timer.Tick += OnTimerTick;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            public static void Show(IntPtr targetHwnd, bool goForward)
+            {
+                if (_listenerWindow == null || !_listenerWindow.IsHandleCreated || _form == null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _listenerWindow.BeginInvoke(new Action(() =>
+                    {
+                        TriggerAnimation(targetHwnd, goForward);
+                    }));
+                }
+                catch
+                {
+                }
+            }
+
+            private static void TriggerAnimation(IntPtr targetHwnd, bool goForward)
+            {
+                if (_form == null || _form.IsDisposed)
+                {
+                    return;
+                }
+
+                RECT r;
+                if (!GetWindowRect(targetHwnd, out r) || (r.Right - r.Left) < 100 || (r.Bottom - r.Top) < 100)
+                {
+                    r = new RECT { Left = 0, Top = 0, Right = _screenW, Bottom = _screenH };
+                }
+
+                _goForward = goForward;
+
+                // Vertical anchor: Align near mouse cursor inside window bounds, or window vertical center
+                POINT cursor;
+                if (GetCursorPos(out cursor) && cursor.Y >= r.Top && cursor.Y <= r.Bottom)
+                {
+                    _targetY = Math.Max(r.Top + 70, Math.Min(r.Bottom - 70 - BADGE_SIZE, cursor.Y - BADGE_SIZE / 2));
+                }
+                else
+                {
+                    _targetY = (r.Top + r.Bottom) / 2 - BADGE_SIZE / 2;
+                }
+
+                // Horizontal anchor:
+                // Back (goForward = false): Pops from left edge of File Explorer (Swipe Left-to-Right)
+                // Forward (goForward = true): Pops from right edge of File Explorer (Swipe Right-to-Left)
+                if (!goForward)
+                {
+                    _startX = r.Left + 10;
+                    _endX = r.Left + 32;
+                }
+                else
+                {
+                    _startX = r.Right - 10 - BADGE_SIZE;
+                    _endX = r.Right - 32 - BADGE_SIZE;
+                }
+
+                _animStopwatch.Reset();
+                _animStopwatch.Start();
+
+                ShowWindow(_form.Handle, SW_SHOWNOACTIVATE);
+                _timer.Stop();
+                _timer.Start();
+
+                // Render immediate first frame
+                OnTimerTick(null, null);
+            }
+
+            private static void OnTimerTick(object sender, EventArgs e)
+            {
+                if (_form == null || _form.IsDisposed) return;
+
+                long elapsed = _animStopwatch.ElapsedMilliseconds;
+                float t = elapsed / TOTAL_ANIM_MS;
+
+                if (t >= 1.0f)
+                {
+                    _timer.Stop();
+                    _animStopwatch.Stop();
+                    ShowWindow(_form.Handle, SW_HIDE);
+                    return;
+                }
+
+                float scale;
+                float alpha;
+                float curX;
+
+                // Phase 1: Snappy Pop In & Expand (0..100ms)
+                if (t <= 0.33f)
+                {
+                    float p = t / 0.33f;
+                    float ease = (float)Math.Sin(p * (Math.PI / 2.0));
+                    scale = 0.5f + 0.55f * ease; // 0.5 -> 1.05
+                    alpha = ease;
+                    curX = _startX + (_endX - _startX) * ease;
+                }
+                // Phase 2: Settle & Confirmation Hold (100..180ms)
+                else if (t <= 0.58f)
+                {
+                    scale = 1.0f;
+                    alpha = 1.0f;
+                    curX = _endX;
+                }
+                // Phase 3: Fade Out & Gentle Drift (180..320ms)
+                else
+                {
+                    float p = (t - 0.58f) / 0.42f;
+                    scale = 1.0f - 0.12f * p;
+                    alpha = 1.0f - p;
+                    curX = _endX + (_goForward ? -10f : 10f) * p;
+                }
+
+                RenderBadge((int)curX, _targetY, BADGE_SIZE, scale, alpha, _goForward);
+            }
+
+            private static void RenderBadge(int x, int y, int size, float scale, float alpha, bool goForward)
+            {
+                if (alpha <= 0.01f || scale <= 0.01f)
+                {
+                    ShowWindow(_form.Handle, SW_HIDE);
+                    return;
+                }
+
+                using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+                        float cx = size / 2f;
+                        float cy = size / 2f;
+
+                        // 1. Outer subtle dark translucent halo
+                        float outerRadius = 31f * scale;
+                        int outerAlpha = (int)(110 * alpha);
+                        if (outerAlpha > 255) outerAlpha = 255;
+                        if (outerAlpha > 0)
+                        {
+                            using (SolidBrush outerBrush = new SolidBrush(Color.FromArgb(outerAlpha, 15, 29, 56)))
+                            {
+                                g.FillEllipse(outerBrush, cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2);
+                            }
+                        }
+
+                        // 2. Inner vibrant Chrome blue circle (#1A73E8)
+                        float innerRadius = 21f * scale;
+                        int innerAlpha = (int)(255 * alpha);
+                        if (innerAlpha > 255) innerAlpha = 255;
+                        if (innerAlpha > 0)
+                        {
+                            using (SolidBrush innerBrush = new SolidBrush(Color.FromArgb(innerAlpha, 26, 115, 232)))
+                            {
+                                g.FillEllipse(innerBrush, cx - innerRadius, cy - innerRadius, innerRadius * 2, innerRadius * 2);
+                            }
+                        }
+
+                        // 3. Crisp white chevron arrow (< for Back, > for Forward)
+                        using (Pen pen = new Pen(Color.FromArgb(innerAlpha, 255, 255, 255), 2.8f * scale))
+                        {
+                            pen.StartCap = LineCap.Round;
+                            pen.EndCap = LineCap.Round;
+                            pen.LineJoin = LineJoin.Round;
+
+                            float arrowOffset = 3.2f * scale;
+                            float arrowHeight = 6.8f * scale;
+
+                            if (!goForward) // Back: <
+                            {
+                                PointF[] pts = new PointF[]
+                                {
+                                    new PointF(cx + arrowOffset * 0.7f, cy - arrowHeight),
+                                    new PointF(cx - arrowOffset, cy),
+                                    new PointF(cx + arrowOffset * 0.7f, cy + arrowHeight)
+                                };
+                                g.DrawLines(pen, pts);
+                            }
+                            else // Forward: >
+                            {
+                                PointF[] pts = new PointF[]
+                                {
+                                    new PointF(cx - arrowOffset * 0.7f, cy - arrowHeight),
+                                    new PointF(cx + arrowOffset, cy),
+                                    new PointF(cx - arrowOffset * 0.7f, cy + arrowHeight)
+                                };
+                                g.DrawLines(pen, pts);
+                            }
+                        }
+                    }
+
+                    // Premultiply alpha for accurate Win32 UpdateLayeredWindow rendering
+                    BitmapData data = bmp.LockBits(
+                        new Rectangle(0, 0, size, size), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                    int byteCount = Math.Abs(data.Stride) * size;
+                    byte[] pixels = new byte[byteCount];
+                    Marshal.Copy(data.Scan0, pixels, 0, byteCount);
+
+                    for (int i = 0; i < byteCount; i += 4)
+                    {
+                        byte a = pixels[i + 3];
+                        if (a < 255)
+                        {
+                            pixels[i]     = (byte)((pixels[i] * a + 127) / 255);
+                            pixels[i + 1] = (byte)((pixels[i + 1] * a + 127) / 255);
+                            pixels[i + 2] = (byte)((pixels[i + 2] * a + 127) / 255);
+                        }
+                    }
+
+                    Marshal.Copy(pixels, 0, data.Scan0, byteCount);
+                    bmp.UnlockBits(data);
+
+                    IntPtr sdc = GetDC(IntPtr.Zero);
+                    IntPtr mdc = CreateCompatibleDC(sdc);
+                    IntPtr hbm = bmp.GetHbitmap(Color.FromArgb(0));
+                    IntPtr old = SelectObject(mdc, hbm);
+
+                    POINT ptDst = new POINT { X = x, Y = y };
+                    SIZE sz = new SIZE(size, size);
+                    POINT ptSrc = new POINT { X = 0, Y = 0 };
+                    BLENDFUNCTION blend = new BLENDFUNCTION
+                    {
+                        BlendOp = AC_SRC_OVER,
+                        BlendFlags = 0,
+                        SourceConstantAlpha = 255,
+                        AlphaFormat = AC_SRC_ALPHA
+                    };
+
+                    UpdateLayeredWindow(_form.Handle, sdc, ref ptDst, ref sz, mdc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+
+                    SelectObject(mdc, old);
+                    DeleteObject(hbm);
+                    DeleteDC(mdc);
+                    ReleaseDC(IntPtr.Zero, sdc);
+                }
+            }
+
+            public static void Dispose()
+            {
+                try
+                {
+                    if (_timer != null)
+                    {
+                        _timer.Stop();
+                        _timer.Dispose();
+                        _timer = null;
+                    }
+                    if (_form != null)
+                    {
+                        _form.Dispose();
+                        _form = null;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        // ============================================================
+        // 9. ENGINE 1: RAW INPUT HID PRECISION TOUCHPAD SINK (WM_INPUT)
         // ============================================================
         internal static bool RegisterTouchpadRawInput(IntPtr hwndTarget)
         {
@@ -1304,7 +1693,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 9. LOW-LEVEL MOUSE HOOK (Corner Touch + Task View Scroll + Engine 2 HWheel)
+        // 10. LOW-LEVEL MOUSE HOOK (Corner Touch + Task View Scroll + Engine 2 HWheel)
         // ============================================================
         private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
@@ -1420,7 +1809,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 10. LOW-LEVEL KEYBOARD HOOK (F1->Alt+Tab, F9/F10->Desktop, Vol->Arrows)
+        // 11. LOW-LEVEL KEYBOARD HOOK (F1->Alt+Tab, F9/F10->Desktop, Vol->Arrows)
         // ============================================================
         private static bool IsKeyDown(ushort vk)
         {
@@ -1512,7 +1901,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 11. ASYNC ACTION & DESKTOP SWITCH DISPATCH
+        // 12. ASYNC ACTION & DESKTOP SWITCH DISPATCH
         // ============================================================
         private static bool IsMouseButtonPressed()
         {
@@ -1678,7 +2067,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 12. SYSTEM TRAY ICON & INDEPENDENT ON/OFF MENU CONTROLS
+        // 13. SYSTEM TRAY ICON & INDEPENDENT ON/OFF MENU CONTROLS
         // ============================================================
         private static void InitializeTrayIcon()
         {
@@ -1725,6 +2114,13 @@ namespace HotCornersDaemon
                 UpdateTrayMenu();
             });
 
+            _menuExplorerSwipeAnim = new MenuItem("   Show Chrome-Style Swipe Indicator", (s, e) =>
+            {
+                _enableExplorerSwipeAnim = !_enableExplorerSwipeAnim;
+                SaveIntPref(REG_VAL_EXPLORER_SWIPE_ANIM, _enableExplorerSwipeAnim ? 1 : 0);
+                UpdateTrayMenu();
+            });
+
             // Section 2: Separate Independent Keyboard Shortcuts (On/Off)
             _menuF1AltTab = new MenuItem("Shortcut: F1 -> Alt + Tab (Switch && Release)", (s, e) =>
             {
@@ -1755,6 +2151,7 @@ namespace HotCornersDaemon
             trayMenu.MenuItems.Add(_menuAltTabPopup);
             trayMenu.MenuItems.Add(_menuScrollDesktops);
             trayMenu.MenuItems.Add(_menuExplorerSwipe);
+            trayMenu.MenuItems.Add(_menuExplorerSwipeAnim);
             trayMenu.MenuItems.Add("-");
             trayMenu.MenuItems.Add(_menuF1AltTab);
             trayMenu.MenuItems.Add(_menuF9F10Desktop);
@@ -1820,6 +2217,11 @@ namespace HotCornersDaemon
             }
             if (_menuScrollDesktops != null) _menuScrollDesktops.Checked = _enableTaskViewScroll;
             if (_menuExplorerSwipe != null) _menuExplorerSwipe.Checked = _enableExplorerSwipe;
+            if (_menuExplorerSwipeAnim != null)
+            {
+                _menuExplorerSwipeAnim.Enabled = _enableExplorerSwipe;
+                _menuExplorerSwipeAnim.Checked = _enableExplorerSwipe && _enableExplorerSwipeAnim;
+            }
             if (_menuF1AltTab != null) _menuF1AltTab.Checked = _enableF1AltTab;
             if (_menuF9F10Desktop != null) _menuF9F10Desktop.Checked = _enableF9F10Desktop;
             if (_menuVolArrows != null) _menuVolArrows.Checked = _enableVolArrows;
@@ -1843,6 +2245,7 @@ namespace HotCornersDaemon
         {
             public SystemEventListenerWindow()
             {
+                _listenerWindow = this;
                 ShowInTaskbar = false;
                 FormBorderStyle = FormBorderStyle.None;
                 WindowState = FormWindowState.Minimized;
@@ -1853,6 +2256,7 @@ namespace HotCornersDaemon
             {
                 base.OnHandleCreated(e);
                 RegisterTouchpadRawInput(this.Handle);
+                SwipeIndicatorOverlay.Initialize();
             }
 
             protected override void SetVisibleCore(bool value)
@@ -1905,6 +2309,8 @@ namespace HotCornersDaemon
                 _mouseHookHandle = IntPtr.Zero;
             }
 
+            SwipeIndicatorOverlay.Dispose();
+
             foreach (KeyValuePair<IntPtr, TouchpadDeviceCache> kvp in _DeviceCache)
             {
                 if (kvp.Value.PreparsedData != IntPtr.Zero)
@@ -1935,7 +2341,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 13. BUILT-IN DIAGNOSTICS (HotCorners.exe --verify)
+        // 14. BUILT-IN DIAGNOSTICS (HotCorners.exe --verify)
         // ============================================================
         private static void RunVerificationDiagnostics()
         {
@@ -1945,8 +2351,9 @@ namespace HotCornersDaemon
                 _enableTopLeft ? "ON" : "OFF",
                 _topLeftAction == CornerAction.TaskView ? "Task View / Win+Tab" : "Window Switcher / Ctrl+Alt+Tab");
             sb.AppendFormat("Task View Scroll Switch : {0}\r\n", _enableTaskViewScroll ? "ON" : "OFF");
-            sb.AppendFormat("Explorer 2-Finger Swipe : {0} (RawInput HID 0x0D/0x05 + HWheel Fallback)\r\n",
-                _enableExplorerSwipe ? "ON" : "OFF");
+            sb.AppendFormat("Explorer 2-Finger Swipe : {0} (RawInput HID 0x0D/0x05 + HWheel Fallback, Indicator: {1})\r\n",
+                _enableExplorerSwipe ? "ON" : "OFF",
+                _enableExplorerSwipeAnim ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F1 -> Alt+Tab  : {0}\r\n", _enableF1AltTab ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F9/F10 -> Desk : {0}\r\n", _enableF9F10Desktop ? "ON" : "OFF");
             sb.AppendFormat("Shortcut Vol -> Arrows  : {0}\r\n", _enableVolArrows ? "ON" : "OFF");
