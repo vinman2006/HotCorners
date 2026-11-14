@@ -1,28 +1,55 @@
+/*
+ * TouchpadDiagnostic.cs — Standalone Dual-Channel Touchpad & File Explorer Hit-Test Sniffer
+ * Captures:
+ *   1. WH_MOUSE_LL: Logs all WM_MOUSEHWHEEL and WM_MOUSEWHEEL events, delta, cursor point,
+ *      WindowFromPoint class, GA_ROOT class, Foreground class, and resolved Explorer CabinetWClass HWND.
+ *   2. WM_INPUT (RIDEV_INPUTSINK): Logs HID Precision Touchpad (0x0D / 0x05) ContactCount,
+ *      per-finger ContactId, TipSwitch (0x42), (X, Y) coordinates, and 2-finger swipe recognition.
+ *
+ * Compilation:
+ *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /optimize+ /out:TouchpadDiagnostic.exe TouchpadDiagnostic.cs
+ */
+
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using System.Windows.Forms;
 
-namespace TouchpadDiagnostic
+namespace TouchpadDiagnosticTool
 {
     internal static class Program
     {
-        private static string _logPath = @"E:\Windows Configurations\touchpad_trace.log";
-        private static IntPtr _mouseHookHandle = IntPtr.Zero;
-        private static LowLevelMouseProc _mouseProc;
-        private static Form _msgForm;
+        private const int WH_MOUSE_LL = 14;
+        private const int WM_INPUT = 0x00FF;
+        private const int WM_MOUSEWHEEL = 0x020A;
+        private const int WM_MOUSEHWHEEL = 0x020E;
+
+        private const uint GA_ROOT = 2;
+        private const uint GA_ROOTOWNER = 3;
+
+        private const ushort HID_USAGE_PAGE_GENERIC = 0x0001;
+        private const ushort HID_USAGE_PAGE_DIGITIZER = 0x000D;
+        private const ushort HID_USAGE_DIGITIZER_TOUCH_PAD = 0x0005;
+        private const ushort HID_USAGE_GENERIC_X = 0x0030;
+        private const ushort HID_USAGE_GENERIC_Y = 0x0031;
+        private const ushort HID_USAGE_DIGITIZER_TIP_SWITCH = 0x0042;
+        private const ushort HID_USAGE_DIGITIZER_CONTACT_ID = 0x0051;
+        private const ushort HID_USAGE_DIGITIZER_CONTACT_COUNT = 0x0054;
+
+        private const uint RIDEV_INPUTSINK = 0x00000100;
+        private const uint RID_INPUT = 0x10000003;
+        private const uint RIDI_PREPARSEDDATA = 0x20000005;
+        private const uint RIM_TYPEHID = 2;
+        private const int HidP_Input = 0;
+        private const int HIDP_STATUS_SUCCESS = 0x00110000;
 
         private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct POINT
-        {
-            public int X;
-            public int Y;
-        }
+        private struct POINT { public int X; public int Y; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MSLLHOOKSTRUCT
@@ -53,94 +80,118 @@ namespace TouchpadDiagnostic
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RAWMOUSE
+        private struct HIDP_CAPS
         {
-            public ushort usFlags;
-            public ushort usButtonFlags;
-            public ushort usButtonData;
-            public uint ulRawButtons;
-            public int lLastX;
-            public int lLastY;
-            public uint ulExtraInformation;
+            public ushort Usage;
+            public ushort UsagePage;
+            public ushort InputReportByteLength;
+            public ushort OutputReportByteLength;
+            public ushort FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+            public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps;
+            public ushort NumberInputValueCaps;
+            public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps;
+            public ushort NumberOutputValueCaps;
+            public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps;
+            public ushort NumberFeatureValueCaps;
+            public ushort NumberFeatureDataIndices;
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RAWINPUT_MOUSE
+        private struct HIDP_VALUE_CAPS
         {
-            public RAWINPUTHEADER header;
-            public RAWMOUSE mouse;
+            public ushort UsagePage;
+            public byte ReportID;
+            [MarshalAs(UnmanagedType.U1)] public bool IsAlias;
+            public ushort BitField;
+            public ushort LinkCollection;
+            public ushort LinkUsage;
+            public ushort LinkUsagePage;
+            [MarshalAs(UnmanagedType.U1)] public bool IsRange;
+            [MarshalAs(UnmanagedType.U1)] public bool IsStringRange;
+            [MarshalAs(UnmanagedType.U1)] public bool IsDesignatorRange;
+            [MarshalAs(UnmanagedType.U1)] public bool IsAbsolute;
+            [MarshalAs(UnmanagedType.U1)] public bool HasNull;
+            public byte Reserved;
+            public ushort BitSize;
+            public ushort ReportCount;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 5)] public ushort[] Reserved2;
+            public uint UnitsExp;
+            public uint Units;
+            public int LogicalMin;
+            public int LogicalMax;
+            public int PhysicalMin;
+            public int PhysicalMax;
+            public ushort UsageMin;
+            public ushort UsageMax;
+            public ushort StringMin;
+            public ushort StringMax;
+            public ushort DesignatorMin;
+            public ushort DesignatorMax;
+            public ushort DataIndexMin;
+            public ushort DataIndexMax;
         }
 
-        private const int WH_MOUSE_LL = 14;
-        private const int WM_MOUSEWHEEL = 0x020A;
-        private const int WM_MOUSEHWHEEL = 0x020E;
-        private const int WM_INPUT = 0x00FF;
+        [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto)] private static extern IntPtr GetModuleHandle(string lpModuleName);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT Point);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)] private static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint uiCommand, IntPtr pData, ref uint pcbSize);
+        [DllImport("hid.dll", SetLastError = true)] private static extern int HidP_GetCaps(IntPtr PreparsedData, out HIDP_CAPS Capabilities);
+        [DllImport("hid.dll", SetLastError = true)] private static extern int HidP_GetValueCaps(int ReportType, [Out] HIDP_VALUE_CAPS[] ValueCaps, ref ushort ValueCapsLength, IntPtr PreparsedData);
+        [DllImport("hid.dll", SetLastError = true)] private static extern int HidP_GetUsageValue(int ReportType, ushort UsagePage, ushort LinkCollection, ushort Usage, out uint UsageValue, IntPtr PreparsedData, IntPtr Report, uint ReportLength);
+        [DllImport("hid.dll", SetLastError = true)] private static extern int HidP_GetUsages(int ReportType, ushort UsagePage, ushort LinkCollection, [Out] ushort[] UsageList, ref uint UsageLength, IntPtr PreparsedData, IntPtr Report, uint ReportLength);
 
-        private const uint RIDEV_INPUTSINK = 0x00000100;
-        private const uint RID_INPUT = 0x10000003;
-        private const uint RIM_TYPEMOUSE = 0;
-        private const uint RIM_TYPEHID = 2;
+        private static IntPtr _hook = IntPtr.Zero;
+        private static LowLevelMouseProc _hookProc;
+        private static StreamWriter _log;
+        private static readonly Stopwatch _sw = Stopwatch.StartNew();
 
-        private const ushort RI_MOUSE_WHEEL = 0x0400;
-        private const ushort RI_MOUSE_HWHEEL = 0x0800;
-
-        private const uint GA_ROOT = 2;
-        private const uint GA_ROOTOWNER = 3;
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern IntPtr GetModuleHandle(string lpModuleName);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr WindowFromPoint(POINT Point);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-
-        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
-
-        [DllImport("user32.dll")]
-        private static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
-
-        private static void Log(string text)
+        [STAThread]
+        private static void Main(string[] args)
         {
-            string line = string.Format("[{0:HH:mm:ss.fff}] {1}", DateTime.Now, text);
-            Console.WriteLine(line);
-            try
+            SetProcessDPIAware();
+            int durationSec = 30;
+            if (args.Length > 0) int.TryParse(args[0], out durationSec);
+
+            string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "touchpad_trace.log");
+            _log = new StreamWriter(logPath, false, Encoding.UTF8) { AutoFlush = true };
+            _log.WriteLine("=== Touchpad Diagnostic Trace Started ({0}s) ===", durationSec);
+
+            _hookProc = MouseHookCallback;
+            using (Process p = Process.GetCurrentProcess())
+            using (ProcessModule m = p.MainModule)
             {
-                File.AppendAllText(_logPath, line + "\r\n");
+                _hook = SetWindowsHookEx(WH_MOUSE_LL, _hookProc, GetModuleHandle(m.ModuleName), 0);
             }
-            catch { }
+
+            Timer exitTimer = new Timer { Interval = durationSec * 1000 };
+            exitTimer.Tick += (s, e) => { exitTimer.Stop(); Application.Exit(); };
+            exitTimer.Start();
+
+            Application.Run(new SnifferSinkWindow());
+
+            if (_hook != IntPtr.Zero) UnhookWindowsHookEx(_hook);
+            _log.WriteLine("=== Touchpad Diagnostic Trace Completed ===");
+            _log.Dispose();
         }
 
-        private static string GetWinInfo(IntPtr hwnd)
+        private static string ClassOf(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return "NULL";
-            StringBuilder cls = new StringBuilder(128);
-            StringBuilder title = new StringBuilder(128);
-            GetClassName(hwnd, cls, cls.Capacity);
-            GetWindowText(hwnd, title, title.Capacity);
-            return string.Format("HWND=0x{0:X} Class='{1}' Title='{2}'", hwnd.ToInt64(), cls, title);
+            StringBuilder sb = new StringBuilder(64);
+            return GetClassName(hwnd, sb, sb.Capacity) > 0 ? sb.ToString() : "UNKNOWN";
         }
 
         private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -150,136 +201,101 @@ namespace TouchpadDiagnostic
                 int msg = wParam.ToInt32();
                 if (msg == WM_MOUSEHWHEEL || msg == WM_MOUSEWHEEL)
                 {
-                    MSLLHOOKSTRUCT hs = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    short delta = unchecked((short)((uint)hs.mouseData >> 16));
-                    IntPtr underCursor = WindowFromPoint(hs.pt);
-                    IntPtr root = GetAncestor(underCursor, GA_ROOT);
+                    MSLLHOOKSTRUCT ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    short delta = unchecked((short)((uint)ms.mouseData >> 16));
+                    IntPtr hit = WindowFromPoint(ms.pt);
+                    IntPtr root = GetAncestor(hit, GA_ROOT);
                     IntPtr fg = GetForegroundWindow();
-
-                    Log(string.Format("HOOK {0}: delta={1} pt=({2},{3}) flags=0x{4:X} underCursor=[{5}] root=[{6}] fg=[{7}]",
+                    _log.WriteLine("[{0,7}ms] [WH_MOUSE_LL] {1} delta={2} pt=({3},{4}) hit={5} root={6} fg={7}",
+                        _sw.ElapsedMilliseconds,
                         msg == WM_MOUSEHWHEEL ? "WM_MOUSEHWHEEL" : "WM_MOUSEWHEEL",
-                        delta, hs.pt.X, hs.pt.Y, hs.flags,
-                        GetWinInfo(underCursor), GetWinInfo(root), GetWinInfo(fg)));
+                        delta, ms.pt.X, ms.pt.Y, ClassOf(hit), ClassOf(root), ClassOf(fg));
                 }
             }
-            return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
+            return CallNextHookEx(_hook, nCode, wParam, lParam);
         }
 
-        private class MessageWindow : Form
+        private sealed class SnifferSinkWindow : Form
         {
-            public MessageWindow()
+            protected override void OnHandleCreated(EventArgs e)
             {
-                this.ShowInTaskbar = false;
-                this.WindowState = FormWindowState.Minimized;
+                base.OnHandleCreated(e);
+                RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
+                rid[0].usUsagePage = HID_USAGE_PAGE_DIGITIZER;
+                rid[0].usUsage = HID_USAGE_DIGITIZER_TOUCH_PAD;
+                rid[0].dwFlags = RIDEV_INPUTSINK;
+                rid[0].hwndTarget = this.Handle;
+                bool ok = RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                _log.WriteLine("[INIT] RegisterRawInputDevices(0x0D, 0x05, RIDEV_INPUTSINK) = {0}", ok);
+            }
+
+            protected override void SetVisibleCore(bool value)
+            {
+                if (!this.IsHandleCreated) CreateHandle();
+                base.SetVisibleCore(false);
             }
 
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg == WM_INPUT)
                 {
-                    uint size = 0;
-                    GetRawInputData(m.LParam, RID_INPUT, IntPtr.Zero, ref size, (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER)));
-                    if (size > 0)
-                    {
-                        IntPtr buffer = Marshal.AllocHGlobal((int)size);
-                        try
-                        {
-                            if (GetRawInputData(m.LParam, RID_INPUT, buffer, ref size, (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER))) == size)
-                            {
-                                RAWINPUTHEADER header = (RAWINPUTHEADER)Marshal.PtrToStructure(buffer, typeof(RAWINPUTHEADER));
-                                if (header.dwType == RIM_TYPEMOUSE)
-                                {
-                                    RAWINPUT_MOUSE rawMouse = (RAWINPUT_MOUSE)Marshal.PtrToStructure(buffer, typeof(RAWINPUT_MOUSE));
-                                    ushort bf = rawMouse.mouse.usButtonFlags;
-                                    if ((bf & RI_MOUSE_HWHEEL) != 0)
-                                    {
-                                        short delta = (short)rawMouse.mouse.usButtonData;
-                                        Log(string.Format("RAWINPUT MOUSE HWHEEL: delta={0} lastX={1} lastY={2}", delta, rawMouse.mouse.lLastX, rawMouse.mouse.lLastY));
-                                    }
-                                    else if ((bf & RI_MOUSE_WHEEL) != 0)
-                                    {
-                                        short delta = (short)rawMouse.mouse.usButtonData;
-                                        Log(string.Format("RAWINPUT MOUSE WHEEL: delta={0}", delta));
-                                    }
-                                }
-                                else if (header.dwType == RIM_TYPEHID)
-                                {
-                                    Log(string.Format("RAWINPUT HID (Touchpad): size={0}", size));
-                                }
-                            }
-                        }
-                        finally
-                        {
-                            Marshal.FreeHGlobal(buffer);
-                        }
-                    }
+                    DumpRawInput(m.LParam);
                 }
                 base.WndProc(ref m);
             }
         }
 
-        [STAThread]
-        private static void Main(string[] args)
+        private static void DumpRawInput(IntPtr hRawInput)
         {
-            int durationSec = 25;
-            if (args != null && args.Length > 0)
-            {
-                int.TryParse(args[0], out durationSec);
-            }
+            uint dwSize = 0;
+            uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+            if (GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref dwSize, headerSize) != 0 || dwSize == 0) return;
 
+            IntPtr buf = Marshal.AllocHGlobal((int)dwSize);
             try
             {
-                File.WriteAllText(_logPath, string.Format("=== Touchpad Diagnostic Started at {0} (Duration: {1}s) ===\r\n", DateTime.Now, durationSec));
+                if (GetRawInputData(hRawInput, RID_INPUT, buf, ref dwSize, headerSize) != dwSize) return;
+                RAWINPUTHEADER hdr = (RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(RAWINPUTHEADER));
+                if (hdr.dwType != RIM_TYPEHID) return;
+
+                int dwSizeHid = Marshal.ReadInt32(buf, (int)headerSize);
+                int dwCount = Marshal.ReadInt32(buf, (int)headerSize + 4);
+                IntPtr reportPtr = IntPtr.Add(buf, (int)headerSize + 8);
+
+                uint ppSize = 0;
+                if (GetRawInputDeviceInfo(hdr.hDevice, RIDI_PREPARSEDDATA, IntPtr.Zero, ref ppSize) != 0 || ppSize == 0) return;
+                IntPtr pp = Marshal.AllocHGlobal((int)ppSize);
+                try
+                {
+                    if (GetRawInputDeviceInfo(hdr.hDevice, RIDI_PREPARSEDDATA, pp, ref ppSize) != ppSize) return;
+                    uint contactCount = 0;
+                    HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_DIGITIZER, 0, HID_USAGE_DIGITIZER_CONTACT_COUNT,
+                        out contactCount, pp, reportPtr, (uint)dwSizeHid);
+
+                    StringBuilder line = new StringBuilder();
+                    line.AppendFormat("[{0,7}ms] [WM_INPUT HID] Contacts={1}", _sw.ElapsedMilliseconds, contactCount);
+                    for (ushort lc = 1; lc <= 5; lc++)
+                    {
+                        uint cid, x, y;
+                        if (HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_DIGITIZER, lc, HID_USAGE_DIGITIZER_CONTACT_ID, out cid, pp, reportPtr, (uint)dwSizeHid) == HIDP_STATUS_SUCCESS &&
+                            HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, lc, HID_USAGE_GENERIC_X, out x, pp, reportPtr, (uint)dwSizeHid) == HIDP_STATUS_SUCCESS &&
+                            HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, lc, HID_USAGE_GENERIC_Y, out y, pp, reportPtr, (uint)dwSizeHid) == HIDP_STATUS_SUCCESS)
+                        {
+                            ushort[] usages = new ushort[8];
+                            uint uLen = 8;
+                            bool tip = false;
+                            if (HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_DIGITIZER, lc, usages, ref uLen, pp, reportPtr, (uint)dwSizeHid) == HIDP_STATUS_SUCCESS)
+                            {
+                                for (int u = 0; u < uLen; u++) if (usages[u] == HID_USAGE_DIGITIZER_TIP_SWITCH) tip = true;
+                            }
+                            if (tip) line.AppendFormat(" | LC{0}[ID={1} Tip=1 ({2},{3})]", lc, cid, x, y);
+                        }
+                    }
+                    _log.WriteLine(line.ToString());
+                }
+                finally { Marshal.FreeHGlobal(pp); }
             }
-            catch { }
-
-            Log(string.Format("Starting diagnostic for {0} seconds...", durationSec));
-
-            // Set up hidden form to receive WM_INPUT
-            _msgForm = new MessageWindow();
-            IntPtr formHwnd = _msgForm.Handle;
-
-            // Register RawInput for Touchpad (0x0D, 0x05) and Mouse (0x01, 0x02)
-            RAWINPUTDEVICE[] rids = new RAWINPUTDEVICE[2];
-            rids[0].usUsagePage = 0x0D; // Digitizer
-            rids[0].usUsage = 0x05;     // Touch Pad
-            rids[0].dwFlags = RIDEV_INPUTSINK;
-            rids[0].hwndTarget = formHwnd;
-
-            rids[1].usUsagePage = 0x01; // Generic Desktop
-            rids[1].usUsage = 0x02;     // Mouse
-            rids[1].dwFlags = RIDEV_INPUTSINK;
-            rids[1].hwndTarget = formHwnd;
-
-            bool registered = RegisterRawInputDevices(rids, (uint)rids.Length, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
-            Log("RegisterRawInputDevices status: " + registered);
-
-            // Install low-level mouse hook
-            _mouseProc = MouseHookCallback;
-            using (Process curProcess = Process.GetCurrentProcess())
-            using (ProcessModule curModule = curProcess.MainModule)
-            {
-                _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, GetModuleHandle(curModule.ModuleName), 0);
-            }
-            Log("WH_MOUSE_LL Hook Handle: 0x" + _mouseHookHandle.ToString("X"));
-
-            System.Windows.Forms.Timer exitTimer = new System.Windows.Forms.Timer();
-            exitTimer.Interval = durationSec * 1000;
-            exitTimer.Tick += (s, e) =>
-            {
-                Log("Diagnostic window completed. Exiting.");
-                Application.Exit();
-            };
-            exitTimer.Start();
-
-            Application.Run(_msgForm);
-
-            if (_mouseHookHandle != IntPtr.Zero)
-            {
-                UnhookWindowsHookEx(_mouseHookHandle);
-            }
-            Log("=== Diagnostic Finished ===");
+            finally { Marshal.FreeHGlobal(buf); }
         }
     }
 }
-

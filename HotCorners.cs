@@ -1,26 +1,32 @@
 /*
- * HotCorners.cs — Native Win32 Hot Corners & Ergonomic Shortcuts Daemon for Windows 11 & 10
+ * HotCorners.cs — Native Win32 Hot Corners, Precision Touchpad Explorer Navigation & Shortcuts Daemon
  * Configuration:
  *   1. Upper-Left Corner (Strict 0..4px Touch) -> Windows Task View (Win + Tab) [On/Off & Mode Toggleable].
- *   2. File Explorer 2-Finger Swipe History Navigation [On/Off Toggleable & Invertible]:
- *      Like modern browsers (Chrome, Edge, Safari), two-finger horizontal swipe on precision trackpad
- *      or horizontal tilt wheel navigates Back (Swipe Right / Alt+Left) and Forward (Swipe Left / Alt+Right)
- *      in Windows File Explorer along folder history with zero lag and zero bloat.
- *   3. GNOME / Linux-Style Scroll-to-Switch-Desktops inside Task View [On/Off Toggleable]:
+ *   2. GNOME / Linux-Style Scroll-to-Switch-Desktops inside Task View [On/Off Toggleable]:
  *      While Task View (Win + Tab) is open, Mouse Wheel / Precision Touchpad scroll switches Virtual Desktops
  *      seamlessly while keeping Task View visible.
+ *   3. File Explorer 2-Finger Swipe History Navigation (Back / Forward) [On/Off Toggleable]:
+ *      - Dual-Engine Architecture (Raw Input HID Precision Touchpad Sink + WH_MOUSE_LL Fallback):
+ *        * Engine 1 (Primary): Intercepts raw HID Digitizer Touchpad frames (UsagePage 0x0D, Usage 0x05)
+ *          via WM_INPUT (RIDEV_INPUTSINK), completely bypassing Windows 11 WinUI 3 DirectManipulation
+ *          suppression of WM_MOUSEHWHEEL inside File Explorer (CabinetWClass / DesktopChildSiteBridge).
+ *        * Engine 2 (Fallback): Intercepts WM_MOUSEHWHEEL with sub-delta accumulation (threshold = 36)
+ *          and XAML-Island-aware hit-testing for external horizontal scroll wheels.
+ *      - Swipe Left-to-Right (Swipe Right, dX > 0) -> Navigate Back (APPCOMMAND_BROWSER_BACKWARD).
+ *      - Swipe Right-to-Left (Swipe Left, dX < 0)  -> Navigate Forward (APPCOMMAND_BROWSER_FORWARD).
  *   4. Independent Keyboard Shortcuts (Each individually On/Off toggleable & persisted in HKCU):
- *        - F1 -> Alt + Tab (atomic press & release quick switch)
- *        - F9 / F10 -> Virtual Desktop Left / Right (Ctrl + Win + Left / Right)
- *        - Volume Up / Down -> Right / Left Arrow
+ *      - F1 -> Alt + Tab (atomic press & release quick switch)
+ *      - F9 / F10 -> Virtual Desktop Left / Right (Ctrl + Win + Left / Right)
+ *      - Volume Up / Down -> Right / Left Arrow
  *   5. Zero-CPU SetWinEventHook Self-Healing Guard for Windows 11 'Task Switching' (Alt+Tab) Popup.
  *   6. Bottom corners & bottom edge remain 100% untouched stock Windows native behavior.
  *
  * Compilation (.NET Framework 4.8 Built-in Compiler):
- *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /win32icon:HotCorners.ico /out:HotCorners.exe HotCorners.cs
+ *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /out:HotCorners.exe HotCorners.cs
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -39,15 +45,14 @@ namespace HotCornersDaemon
 
     internal static class Program
     {
-        // =====================================================================
+        // ============================================================
         // 1. CONFIGURATION & DEFAULTS (Persisted in HKCU\Software\WindowsHotCorners)
-        // =====================================================================
+        // ============================================================
         private const string REG_KEY_PATH = @"Software\WindowsHotCorners";
         private const string REG_VAL_ACTION = "TopLeftMode";
         private const string REG_VAL_TOPLEFT_ON = "TopLeftEnabled";
         private const string REG_VAL_SCROLL_ON = "TaskViewScrollEnabled";
-        private const string REG_VAL_EXPLORER_SWIPE_ON = "ExplorerSwipeEnabled";
-        private const string REG_VAL_EXPLORER_SWIPE_INVERT = "ExplorerSwipeInvert";
+        private const string REG_VAL_EXPLORER_SWIPE_ON = "ExplorerSwipeNavEnabled";
         private const string REG_VAL_F1_ALTTAB = "ShortcutF1AltTab";
         private const string REG_VAL_F9F10_VD = "ShortcutF9F10Desktop";
         private const string REG_VAL_VOL_ARROWS = "ShortcutVolArrows";
@@ -56,33 +61,32 @@ namespace HotCornersDaemon
         private static bool _enableTopLeft = true;
         private static bool _enableTaskViewScroll = true;
         private static bool _enableExplorerSwipe = true;
-        private static bool _invertExplorerSwipe = false;
         private static bool _enableF1AltTab = true;
         private static bool _enableF9F10Desktop = true;
         private static bool _enableVolArrows = false;
 
-        private const bool ENABLE_BOTTOM_LEFT = false;         // Disabled (Stock native Windows)
-        private const bool ENABLE_BOTTOM_RIGHT = false;        // Disabled (Stock native Windows)
+        private const int CORNER_W = 4;                     // Strict corner-touch hitbox width (0..4 px)
+        private const int CORNER_H = 4;                     // Strict corner-touch hitbox height (0..4 px)
+        private const int RESET_HYSTERESIS_PX = 80;         // Distance out of corner to re-arm (px)
+        private const long TRIGGER_COOLDOWN_MS = 400;       // Cooldown between consecutive corner toggles (ms)
 
-        private const int CORNER_W = 4;                        // Strict corner-touch hitbox width (0..4 px)
-        private const int CORNER_H = 4;                        // Strict corner-touch hitbox height (0..4 px)
-        private const int RESET_HYSTERESIS_PX = 80;            // Distance out of corner to re-arm (px)
-        private const long TRIGGER_COOLDOWN_MS = 400;          // Cooldown between consecutive corner toggles (ms)
+        private const int WHEEL_THRESHOLD = 120;            // 1 standard wheel notch (accumulates touchpad deltas)
+        private const long SCROLL_SWITCH_COOLDOWN_MS = 150; // Cooldown between desktop steps while scrolling (ms)
+        private const long SCROLL_ACCUM_RESET_MS = 350;     // Reset partial touchpad accumulation after idle pause
 
-        private const int WHEEL_THRESHOLD = 120;               // 1 standard wheel notch (accumulates touchpad deltas)
-        private const long SCROLL_SWITCH_COOLDOWN_MS = 150;    // Cooldown between desktop steps while scrolling (ms)
-        private const long SCROLL_ACCUM_RESET_MS = 350;        // Reset partial touchpad accumulation after idle pause
+        // File Explorer 2-Finger Swipe Navigation Constants
+        private const int EXPLORER_HWHEEL_THRESHOLD = 36;   // Sub-120 touchpad/tilt-wheel accumulation threshold
+        private const long EXPLORER_SWIPE_RESET_MS = 350;   // Reset partial wheel delta accumulation after pause
+        private const long EXPLORER_NAV_COOLDOWN_MS = 420;  // Minimum cooldown between Explorer Back/Forward steps
+        private const long TOUCH_SESSION_TIMEOUT_MS = 140;  // Max gap between WM_INPUT packets before contact reset
 
-        private const int EXPLORER_SWIPE_THRESHOLD = 70;              // Lowered for effortless, natural 2-finger flicks
-        private const long EXPLORER_SWIPE_COOLDOWN_MS = 300;          // Cooldown between navigation triggers (ms)
-        private const long EXPLORER_SWIPE_ACCUM_RESET_MS = 350;       // Reset partial touchpad accumulation after idle pause
-
-        // =====================================================================
-        // 2. WIN32 API DECLARATIONS
-        // =====================================================================
+        // ============================================================
+        // 2. WIN32 API & HID DECLARATIONS
+        // ============================================================
         private const int WH_KEYBOARD_LL = 13;
         private const int WH_MOUSE_LL = 14;
 
+        private const int WM_INPUT = 0x00FF;
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_KEYUP = 0x0101;
         private const int WM_SYSKEYDOWN = 0x0104;
@@ -91,8 +95,16 @@ namespace HotCornersDaemon
         private const int WM_MOUSEMOVE = 0x0200;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int WM_MOUSEHWHEEL = 0x020E;
+        private const int WM_APPCOMMAND = 0x0319;
         private const int WM_DISPLAYCHANGE = 0x007E;
         private const int WM_SETTINGCHANGE = 0x001A;
+
+        private const int APPCOMMAND_BROWSER_BACKWARD = 1;
+        private const int APPCOMMAND_BROWSER_FORWARD = 2;
+
+        private const uint GA_PARENT = 1;
+        private const uint GA_ROOT = 2;
+        private const uint GA_ROOTOWNER = 3;
 
         private const uint LLMHF_INJECTED = 0x00000001;
         private const uint LLKHF_INJECTED = 0x00000010;
@@ -119,8 +131,6 @@ namespace HotCornersDaemon
         private const ushort VK_RMENU = 0xA5;
         private const ushort VK_VOLUME_DOWN = 0xAE;
         private const ushort VK_VOLUME_UP = 0xAF;
-        private const ushort VK_BROWSER_BACK = 0xA6;
-        private const ushort VK_BROWSER_FORWARD = 0xA7;
 
         private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         private const uint KEYEVENTF_KEYUP = 0x0002;
@@ -136,6 +146,24 @@ namespace HotCornersDaemon
 
         private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+
+        // Raw Input & HID Precision Touchpad Constants
+        private const ushort HID_USAGE_PAGE_GENERIC = 0x0001;
+        private const ushort HID_USAGE_PAGE_DIGITIZER = 0x000D;
+        private const ushort HID_USAGE_DIGITIZER_TOUCH_PAD = 0x0005;
+        private const ushort HID_USAGE_GENERIC_X = 0x0030;
+        private const ushort HID_USAGE_GENERIC_Y = 0x0031;
+        private const ushort HID_USAGE_DIGITIZER_TIP_SWITCH = 0x0042;
+        private const ushort HID_USAGE_DIGITIZER_CONFIDENCE = 0x0047;
+        private const ushort HID_USAGE_DIGITIZER_CONTACT_ID = 0x0051;
+        private const ushort HID_USAGE_DIGITIZER_CONTACT_COUNT = 0x0054;
+
+        private const uint RIDEV_INPUTSINK = 0x00000100;
+        private const uint RID_INPUT = 0x10000003;
+        private const uint RIDI_PREPARSEDDATA = 0x20000005;
+        private const uint RIM_TYPEHID = 2;
+        private const int HidP_Input = 0;
+        private const int HIDP_STATUS_SUCCESS = 0x00110000;
 
         private delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
         private delegate void WinEventDelegate(
@@ -232,6 +260,88 @@ namespace HotCornersDaemon
             public ushort wParamH;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HIDP_CAPS
+        {
+            public ushort Usage;
+            public ushort UsagePage;
+            public ushort InputReportByteLength;
+            public ushort OutputReportByteLength;
+            public ushort FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+            public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps;
+            public ushort NumberInputValueCaps;
+            public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps;
+            public ushort NumberOutputValueCaps;
+            public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps;
+            public ushort NumberFeatureValueCaps;
+            public ushort NumberFeatureDataIndices;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HIDP_VALUE_CAPS
+        {
+            public ushort UsagePage;
+            public byte ReportID;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool IsAlias;
+            public ushort BitField;
+            public ushort LinkCollection;
+            public ushort LinkUsage;
+            public ushort LinkUsagePage;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool IsRange;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool IsStringRange;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool IsDesignatorRange;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool IsAbsolute;
+            [MarshalAs(UnmanagedType.U1)]
+            public bool HasNull;
+            public byte Reserved;
+            public ushort BitSize;
+            public ushort ReportCount;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 5)]
+            public ushort[] Reserved2;
+            public uint UnitsExp;
+            public uint Units;
+            public int LogicalMin;
+            public int LogicalMax;
+            public int PhysicalMin;
+            public int PhysicalMax;
+            public ushort UsageMin;
+            public ushort UsageMax;
+            public ushort StringMin;
+            public ushort StringMax;
+            public ushort DesignatorMin;
+            public ushort DesignatorMax;
+            public ushort DataIndexMin;
+            public ushort DataIndexMax;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiFlag);
 
@@ -274,8 +384,23 @@ namespace HotCornersDaemon
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
 
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT Point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hWnd);
+
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
@@ -285,6 +410,10 @@ namespace HotCornersDaemon
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
@@ -301,6 +430,36 @@ namespace HotCornersDaemon
         [DllImport("user32.dll")]
         private static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RegisterRawInputDevices(
+            [In] RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetRawInputData(
+            IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern uint GetRawInputDeviceInfo(
+            IntPtr hDevice, uint uiCommand, IntPtr pData, ref uint pcbSize);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetCaps(IntPtr PreparsedData, out HIDP_CAPS Capabilities);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetValueCaps(
+            int ReportType, [Out] HIDP_VALUE_CAPS[] ValueCaps, ref ushort ValueCapsLength, IntPtr PreparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetUsageValue(
+            int ReportType, ushort UsagePage, ushort LinkCollection, ushort Usage,
+            out uint UsageValue, IntPtr PreparsedData, IntPtr Report, uint ReportLength);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetUsages(
+            int ReportType, ushort UsagePage, ushort LinkCollection,
+            [Out] ushort[] UsageList, ref uint UsageLength,
+            IntPtr PreparsedData, IntPtr Report, uint ReportLength);
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
@@ -314,30 +473,9 @@ namespace HotCornersDaemon
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
-        private const uint GA_ROOT = 2;
-        private const uint GA_ROOTOWNER = 3;
-
-        private const uint WM_APPCOMMAND = 0x0319;
-        private const int APPCOMMAND_BROWSER_BACKWARD = 1;
-        private const int APPCOMMAND_BROWSER_FORWARD = 2;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr WindowFromPoint(POINT Point);
-
-        [DllImport("user32.dll", ExactSpelling = true)]
-        private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-        // =====================================================================
+        // ============================================================
         // 3. DAEMON STATE
-        // =====================================================================
+        // ============================================================
         private static IntPtr _mouseHookHandle = IntPtr.Zero;
         private static LowLevelHookProc _mouseHookDelegate;
 
@@ -358,10 +496,12 @@ namespace HotCornersDaemon
         private static long _lastWheelTick = 0;
         private static long _lastScrollSwitchTick = 0;
 
+        // File Explorer Swipe State (Shared Cooldown + Dual-Engine Tracking)
         private static int _explorerSwipeAccum = 0;
         private static long _lastExplorerWheelTick = 0;
         private static long _lastExplorerNavTick = 0;
-        private static bool _explorerSwipeTriggeredInGesture = false;
+        private static long _lastRawTouchpadTick = 0;
+        private static bool _rawTouchpadRegistered = false;
 
         private static bool _f1Down = false;
         private static bool _f9Down = false;
@@ -376,14 +516,49 @@ namespace HotCornersDaemon
         private static MenuItem _menuAltTabPopup;
         private static MenuItem _menuScrollDesktops;
         private static MenuItem _menuExplorerSwipe;
-        private static MenuItem _menuExplorerSwipeInvert;
         private static MenuItem _menuF1AltTab;
         private static MenuItem _menuF9F10Desktop;
         private static MenuItem _menuVolArrows;
 
-        // =====================================================================
-        // 4. ENTRY POINT & PERSISTENCE
-        // =====================================================================
+        // ============================================================
+        // 4. PRECISION TOUCHPAD RAW INPUT ENGINE STATE (ZERO-ALLOC)
+        // ============================================================
+        private sealed class TouchpadDeviceCache
+        {
+            public IntPtr PreparsedData;
+            public ushort[] LinkCollections;
+            public bool HasButtonCaps;
+            public int SwipeThresholdX;
+            public int SwipeResetReverseX;
+        }
+
+        private struct TrackedFinger
+        {
+            public bool Active;
+            public int ContactId;
+            public int StartX;
+            public int StartY;
+            public int CurX;
+            public int CurY;
+            public long LastSeenMs;
+        }
+
+        private static readonly Dictionary<IntPtr, TouchpadDeviceCache> _DeviceCache =
+            new Dictionary<IntPtr, TouchpadDeviceCache>();
+        private static IntPtr _rawInputBuffer = IntPtr.Zero;
+        private static uint _rawInputBufferSize = 0;
+        private static readonly ushort[] _usageScratch = new ushort[16];
+
+        private const int MAX_TRACKED_FINGERS = 6;
+        private static readonly TrackedFinger[] _fingers = new TrackedFinger[MAX_TRACKED_FINGERS];
+        private static bool _twoFingerLocked = false;
+        private static bool _gestureDisqualified = false;
+        private static bool _gestureFiredInSession = false;
+        private static int _firedDirection = 0; // +1 = Right (Back), -1 = Left (Forward)
+
+        // ============================================================
+        // 5. ENTRY POINT & PERSISTENCE
+        // ============================================================
         [STAThread]
         private static void Main(string[] args)
         {
@@ -417,7 +592,7 @@ namespace HotCornersDaemon
                 ReleaseStuckModifiers();
                 RepairTaskSwitchingIfMinimized(false);
 
-                // Install Low-Level Mouse Hook (Corner Touch + Task View Scroll Switcher)
+                // Install Low-Level Mouse Hook (Corner Touch + Task View Scroll + Explorer HWheel Fallback)
                 _mouseHookDelegate = MouseHookCallback;
                 _keyboardHookDelegate = KeyboardHookCallback;
                 using (Process curProcess = Process.GetCurrentProcess())
@@ -488,7 +663,6 @@ namespace HotCornersDaemon
                     _enableTopLeft = ReadBoolPref(key, REG_VAL_TOPLEFT_ON, true);
                     _enableTaskViewScroll = ReadBoolPref(key, REG_VAL_SCROLL_ON, true);
                     _enableExplorerSwipe = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_ON, true);
-                    _invertExplorerSwipe = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_INVERT, false);
                     _enableF1AltTab = ReadBoolPref(key, REG_VAL_F1_ALTTAB, true);
                     _enableF9F10Desktop = ReadBoolPref(key, REG_VAL_F9F10_VD, true);
                     _enableVolArrows = ReadBoolPref(key, REG_VAL_VOL_ARROWS, false);
@@ -538,9 +712,9 @@ namespace HotCornersDaemon
             }
         }
 
-        // =====================================================================
-        // 5. SELF-HEALING 'TASK SWITCHING' (ALT+TAB) OVERLAY GUARD
-        // =====================================================================
+        // ============================================================
+        // 6. SELF-HEALING 'TASK SWITCHING' (ALT+TAB) OVERLAY GUARD
+        // ============================================================
         private static void OnWinEvent(
             IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
         {
@@ -612,9 +786,526 @@ namespace HotCornersDaemon
             return hTV != IntPtr.Zero && IsWindowVisible(hTV);
         }
 
-        // =====================================================================
-        // 6. LOW-LEVEL MOUSE HOOK (Strict Corner Touch + Task View Scroll)
-        // =====================================================================
+        // ============================================================
+        // 7. FILE EXPLORER TARGET RESOLUTION (XAML-ISLAND AWARE) & DISPATCH
+        // ============================================================
+        private static bool IsExplorerCabinetWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+
+            StringBuilder cls = new StringBuilder(64);
+            if (GetClassName(hwnd, cls, cls.Capacity) == 0) return false;
+
+            string name = cls.ToString();
+            return string.Equals(name, "CabinetWClass", StringComparison.Ordinal) ||
+                   string.Equals(name, "ExploreWClass", StringComparison.Ordinal);
+        }
+
+        private static IntPtr GetExplorerWindowTarget(POINT pt)
+        {
+            // Layer 1: Walk GA_ROOT, GA_ROOTOWNER, and explicit GetParent chain from WindowFromPoint(pt).
+            // In Windows 11, hovering over WinUI 3 XAML Islands (DesktopChildSiteBridge / InputSite)
+            // may stop GA_ROOT at the bridge unless we also walk GetParent or check the foreground CabinetWClass.
+            IntPtr hwndHit = WindowFromPoint(pt);
+            if (hwndHit != IntPtr.Zero)
+            {
+                IntPtr root = GetAncestor(hwndHit, GA_ROOT);
+                if (IsExplorerCabinetWindow(root)) return root;
+
+                // Never trigger Explorer navigation if cursor is directly over the Taskbar or Task View
+                if (root != IntPtr.Zero)
+                {
+                    StringBuilder rootCls = new StringBuilder(64);
+                    if (GetClassName(root, rootCls, rootCls.Capacity) > 0)
+                    {
+                        string rc = rootCls.ToString();
+                        if (string.Equals(rc, "Shell_TrayWnd", StringComparison.Ordinal) ||
+                            string.Equals(rc, "Shell_SecondaryTrayWnd", StringComparison.Ordinal) ||
+                            string.Equals(rc, "XamlExplorerHostIslandWindow", StringComparison.Ordinal))
+                        {
+                            return IntPtr.Zero;
+                        }
+                    }
+                }
+
+                IntPtr rootOwner = GetAncestor(hwndHit, GA_ROOTOWNER);
+                if (IsExplorerCabinetWindow(rootOwner)) return rootOwner;
+
+                IntPtr curr = hwndHit;
+                for (int i = 0; i < 14 && curr != IntPtr.Zero; i++)
+                {
+                    if (IsExplorerCabinetWindow(curr)) return curr;
+                    curr = GetParent(curr);
+                }
+
+                if (root != IntPtr.Zero && FindWindowEx(root, IntPtr.Zero, "ShellTabWindowClass", null) != IntPtr.Zero)
+                {
+                    return root;
+                }
+            }
+
+            // Layer 2: Check Foreground Window and verify cursor is inside its bounding rectangle.
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                IntPtr fgRoot = GetAncestor(fg, GA_ROOT);
+                if (fgRoot == IntPtr.Zero) fgRoot = fg;
+
+                if (IsExplorerCabinetWindow(fgRoot) ||
+                    FindWindowEx(fgRoot, IntPtr.Zero, "ShellTabWindowClass", null) != IntPtr.Zero)
+                {
+                    RECT r;
+                    if (GetWindowRect(fgRoot, out r) &&
+                        pt.X >= r.Left && pt.X <= r.Right &&
+                        pt.Y >= r.Top && pt.Y <= r.Bottom)
+                    {
+                        return fgRoot;
+                    }
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static void NavigateExplorerHistoryAsync(IntPtr targetHwnd, bool goForward, long nowMs)
+        {
+            if (targetHwnd == IntPtr.Zero) return;
+            if ((nowMs - _lastExplorerNavTick) < EXPLORER_NAV_COOLDOWN_MS) return;
+
+            _lastExplorerNavTick = nowMs;
+            int cmd = goForward ? APPCOMMAND_BROWSER_FORWARD : APPCOMMAND_BROWSER_BACKWARD;
+            IntPtr lParam = (IntPtr)(cmd << 16);
+
+            ThreadPool.QueueUserWorkItem((state) =>
+            {
+                try
+                {
+                    PostMessage(targetHwnd, (uint)WM_APPCOMMAND, targetHwnd, lParam);
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        // ============================================================
+        // 8. ENGINE 1: RAW INPUT HID PRECISION TOUCHPAD SINK (WM_INPUT)
+        // ============================================================
+        internal static bool RegisterTouchpadRawInput(IntPtr hwndTarget)
+        {
+            try
+            {
+                RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
+                rid[0].usUsagePage = HID_USAGE_PAGE_DIGITIZER;
+                rid[0].usUsage = HID_USAGE_DIGITIZER_TOUCH_PAD;
+                rid[0].dwFlags = RIDEV_INPUTSINK;
+                rid[0].hwndTarget = hwndTarget;
+
+                _rawTouchpadRegistered = RegisterRawInputDevices(
+                    rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                return _rawTouchpadRegistered;
+            }
+            catch
+            {
+                _rawTouchpadRegistered = false;
+                return false;
+            }
+        }
+
+        private static TouchpadDeviceCache GetOrBuildDeviceCache(IntPtr hDevice)
+        {
+            TouchpadDeviceCache cache;
+            if (_DeviceCache.TryGetValue(hDevice, out cache))
+            {
+                return cache;
+            }
+
+            uint preparsedSize = 0;
+            if (GetRawInputDeviceInfo(hDevice, RIDI_PREPARSEDDATA, IntPtr.Zero, ref preparsedSize) != 0 ||
+                preparsedSize == 0)
+            {
+                return null;
+            }
+
+            IntPtr preparsedPtr = Marshal.AllocHGlobal((int)preparsedSize);
+            if (GetRawInputDeviceInfo(hDevice, RIDI_PREPARSEDDATA, preparsedPtr, ref preparsedSize) != preparsedSize)
+            {
+                Marshal.FreeHGlobal(preparsedPtr);
+                return null;
+            }
+
+            HIDP_CAPS caps;
+            if (HidP_GetCaps(preparsedPtr, out caps) != HIDP_STATUS_SUCCESS)
+            {
+                Marshal.FreeHGlobal(preparsedPtr);
+                return null;
+            }
+
+            int logicalRangeX = 0;
+            List<ushort> collections = new List<ushort>();
+
+            ushort numValCaps = caps.NumberInputValueCaps;
+            if (numValCaps > 0)
+            {
+                HIDP_VALUE_CAPS[] valCaps = new HIDP_VALUE_CAPS[numValCaps];
+                if (HidP_GetValueCaps(HidP_Input, valCaps, ref numValCaps, preparsedPtr) == HIDP_STATUS_SUCCESS)
+                {
+                    for (int i = 0; i < numValCaps; i++)
+                    {
+                        ushort lc = valCaps[i].LinkCollection;
+                        if (lc != 0 && !collections.Contains(lc))
+                        {
+                            collections.Add(lc);
+                        }
+
+                        ushort usage = valCaps[i].UsageMin;
+                        if (valCaps[i].UsagePage == HID_USAGE_PAGE_GENERIC &&
+                            usage == HID_USAGE_GENERIC_X &&
+                            valCaps[i].LogicalMax > valCaps[i].LogicalMin)
+                        {
+                            logicalRangeX = valCaps[i].LogicalMax - valCaps[i].LogicalMin;
+                        }
+                    }
+                }
+            }
+
+            collections.Sort();
+
+            // Dynamic swipe threshold: ~6% of physical touchpad width (typically ~140-210 raw units on ASUS PTP)
+            int thresholdX = (logicalRangeX > 200) ? (logicalRangeX * 6) / 100 : 140;
+            if (thresholdX < 75) thresholdX = 75;
+            if (thresholdX > 260) thresholdX = 260;
+
+            cache = new TouchpadDeviceCache
+            {
+                PreparsedData = preparsedPtr,
+                LinkCollections = collections.ToArray(),
+                HasButtonCaps = (caps.NumberInputButtonCaps > 0),
+                SwipeThresholdX = thresholdX,
+                SwipeResetReverseX = thresholdX / 2
+            };
+
+            _DeviceCache[hDevice] = cache;
+            return cache;
+        }
+
+        internal static void ProcessRawTouchpadInput(IntPtr hRawInput)
+        {
+            if (!_enableExplorerSwipe)
+            {
+                return;
+            }
+
+            uint dwSize = 0;
+            uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+            if (GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref dwSize, headerSize) != 0 || dwSize == 0)
+            {
+                return;
+            }
+
+            if (dwSize > _rawInputBufferSize)
+            {
+                if (_rawInputBuffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(_rawInputBuffer);
+                }
+                _rawInputBuffer = Marshal.AllocHGlobal((int)dwSize);
+                _rawInputBufferSize = dwSize;
+            }
+
+            if (GetRawInputData(hRawInput, RID_INPUT, _rawInputBuffer, ref dwSize, headerSize) != dwSize)
+            {
+                return;
+            }
+
+            RAWINPUTHEADER header = (RAWINPUTHEADER)Marshal.PtrToStructure(_rawInputBuffer, typeof(RAWINPUTHEADER));
+            if (header.dwType != RIM_TYPEHID)
+            {
+                return;
+            }
+
+            int hidSizeOffset = (int)headerSize;
+            int dwSizeHid = Marshal.ReadInt32(_rawInputBuffer, hidSizeOffset);
+            int dwCount = Marshal.ReadInt32(_rawInputBuffer, hidSizeOffset + 4);
+            int rawDataOffset = hidSizeOffset + 8;
+
+            if (dwSizeHid <= 0 || dwCount <= 0 || (rawDataOffset + (dwSizeHid * dwCount)) > (int)dwSize)
+            {
+                return;
+            }
+
+            TouchpadDeviceCache cache = GetOrBuildDeviceCache(header.hDevice);
+            if (cache == null || cache.LinkCollections.Length == 0)
+            {
+                return;
+            }
+
+            long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
+            if ((nowMs - _lastRawTouchpadTick) > TOUCH_SESSION_TIMEOUT_MS)
+            {
+                ResetTrackedTouchSession();
+            }
+            _lastRawTouchpadTick = nowMs;
+
+            for (int r = 0; r < dwCount; r++)
+            {
+                IntPtr reportPtr = IntPtr.Add(_rawInputBuffer, rawDataOffset + (r * dwSizeHid));
+                ParseSingleHidTouchpadReport(cache, reportPtr, (uint)dwSizeHid, nowMs);
+            }
+        }
+
+        private static void ParseSingleHidTouchpadReport(
+            TouchpadDeviceCache cache, IntPtr reportPtr, uint reportLen, long nowMs)
+        {
+            uint contactCount = 0;
+            HidP_GetUsageValue(
+                HidP_Input, HID_USAGE_PAGE_DIGITIZER, 0, HID_USAGE_DIGITIZER_CONTACT_COUNT,
+                out contactCount, cache.PreparsedData, reportPtr, reportLen);
+
+            if (contactCount >= 3)
+            {
+                _gestureDisqualified = true;
+            }
+
+            ushort[] linkCollections = cache.LinkCollections;
+            for (int i = 0; i < linkCollections.Length; i++)
+            {
+                ushort lc = linkCollections[i];
+
+                // Determine Tip Switch (0x42) state for this contact slot
+                bool tipDown = false;
+                if (cache.HasButtonCaps)
+                {
+                    uint usageLen = (uint)_usageScratch.Length;
+                    int status = HidP_GetUsages(
+                        HidP_Input, HID_USAGE_PAGE_DIGITIZER, lc,
+                        _usageScratch, ref usageLen, cache.PreparsedData, reportPtr, reportLen);
+
+                    if (status == HIDP_STATUS_SUCCESS)
+                    {
+                        for (int u = 0; u < (int)usageLen; u++)
+                        {
+                            if (_usageScratch[u] == HID_USAGE_DIGITIZER_TIP_SWITCH)
+                            {
+                                tipDown = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    tipDown = (i < (int)contactCount);
+                }
+
+                uint rawCid;
+                if (HidP_GetUsageValue(
+                    HidP_Input, HID_USAGE_PAGE_DIGITIZER, lc, HID_USAGE_DIGITIZER_CONTACT_ID,
+                    out rawCid, cache.PreparsedData, reportPtr, reportLen) != HIDP_STATUS_SUCCESS)
+                {
+                    continue;
+                }
+
+                uint rawX, rawY;
+                bool hasX = HidP_GetUsageValue(
+                    HidP_Input, HID_USAGE_PAGE_GENERIC, lc, HID_USAGE_GENERIC_X,
+                    out rawX, cache.PreparsedData, reportPtr, reportLen) == HIDP_STATUS_SUCCESS;
+                bool hasY = HidP_GetUsageValue(
+                    HidP_Input, HID_USAGE_PAGE_GENERIC, lc, HID_USAGE_GENERIC_Y,
+                    out rawY, cache.PreparsedData, reportPtr, reportLen) == HIDP_STATUS_SUCCESS;
+
+                if (!hasX || !hasY)
+                {
+                    continue;
+                }
+
+                int cid = (int)rawCid;
+                if (!tipDown)
+                {
+                    RemoveTrackedFinger(cid);
+                }
+                else
+                {
+                    UpdateOrAddTrackedFinger(cid, (int)rawX, (int)rawY, nowMs);
+                }
+            }
+
+            // Expire any stale finger slot that missed its lift packet (> 110ms old)
+            int activeCount = 0;
+            int idx0 = -1;
+            int idx1 = -1;
+            for (int s = 0; s < MAX_TRACKED_FINGERS; s++)
+            {
+                if (_fingers[s].Active)
+                {
+                    if ((nowMs - _fingers[s].LastSeenMs) > 110)
+                    {
+                        _fingers[s].Active = false;
+                    }
+                    else
+                    {
+                        if (idx0 == -1) idx0 = s;
+                        else if (idx1 == -1) idx1 = s;
+                        activeCount++;
+                    }
+                }
+            }
+
+            if (activeCount == 0)
+            {
+                ResetTrackedTouchSession();
+                return;
+            }
+
+            if (activeCount >= 3)
+            {
+                _gestureDisqualified = true;
+                return;
+            }
+
+            if (activeCount == 2 && idx0 >= 0 && idx1 >= 0)
+            {
+                // Lock clean start anchors at the exact instant 2 fingers are concurrently active
+                if (!_twoFingerLocked)
+                {
+                    _twoFingerLocked = true;
+                    _fingers[idx0].StartX = _fingers[idx0].CurX;
+                    _fingers[idx0].StartY = _fingers[idx0].CurY;
+                    _fingers[idx1].StartX = _fingers[idx1].CurX;
+                    _fingers[idx1].StartY = _fingers[idx1].CurY;
+                    return;
+                }
+
+                if (_gestureDisqualified)
+                {
+                    return;
+                }
+
+                int dx0 = _fingers[idx0].CurX - _fingers[idx0].StartX;
+                int dy0 = _fingers[idx0].CurY - _fingers[idx0].StartY;
+                int dx1 = _fingers[idx1].CurX - _fingers[idx1].StartX;
+                int dy1 = _fingers[idx1].CurY - _fingers[idx1].StartY;
+
+                int avgDx = (dx0 + dx1) / 2;
+                int avgDy = (dy0 + dy1) / 2;
+                int absDx = Math.Abs(avgDx);
+                int absDy = Math.Abs(avgDy);
+
+                // If already fired in this 2-finger stroke, allow re-arming only if user reverses direction
+                if (_gestureFiredInSession)
+                {
+                    if ((_firedDirection > 0 && avgDx < -cache.SwipeResetReverseX) ||
+                        (_firedDirection < 0 && avgDx > cache.SwipeResetReverseX))
+                    {
+                        _gestureFiredInSession = false;
+                        _firedDirection = 0;
+                        _fingers[idx0].StartX = _fingers[idx0].CurX;
+                        _fingers[idx0].StartY = _fingers[idx0].CurY;
+                        _fingers[idx1].StartX = _fingers[idx1].CurX;
+                        _fingers[idx1].StartY = _fingers[idx1].CurY;
+                    }
+                    return;
+                }
+
+                // Disqualify vertical 2-finger scroll strokes early so diagonal drift at end never triggers
+                if (absDy > cache.SwipeThresholdX && absDy > (absDx * 13) / 10)
+                {
+                    _gestureDisqualified = true;
+                    return;
+                }
+
+                // Require collinear horizontal motion (reject pinch-to-zoom where dx0 and dx1 oppose)
+                bool collinearX = (dx0 * dx1) >= 0;
+
+                if (collinearX && absDx >= cache.SwipeThresholdX && absDx > (absDy * 15) / 10)
+                {
+                    _gestureFiredInSession = true;
+                    _firedDirection = (avgDx > 0) ? 1 : -1;
+
+                    // Re-anchor to current position in case user reverses later in same contact session
+                    _fingers[idx0].StartX = _fingers[idx0].CurX;
+                    _fingers[idx0].StartY = _fingers[idx0].CurY;
+                    _fingers[idx1].StartX = _fingers[idx1].CurX;
+                    _fingers[idx1].StartY = _fingers[idx1].CurY;
+
+                    // Swipe Left-to-Right (avgDx > 0) -> Back (goForward = false)
+                    // Swipe Right-to-Left (avgDx < 0) -> Forward (goForward = true)
+                    bool goForward = (avgDx < 0);
+
+                    POINT cursorPt;
+                    if (GetCursorPos(out cursorPt))
+                    {
+                        IntPtr explorerHwnd = GetExplorerWindowTarget(cursorPt);
+                        if (explorerHwnd != IntPtr.Zero)
+                        {
+                            NavigateExplorerHistoryAsync(explorerHwnd, goForward, nowMs);
+                        }
+                    }
+                }
+            }
+            else if (activeCount == 1)
+            {
+                _twoFingerLocked = false;
+            }
+        }
+
+        private static void UpdateOrAddTrackedFinger(int contactId, int x, int y, long nowMs)
+        {
+            int freeSlot = -1;
+            for (int i = 0; i < MAX_TRACKED_FINGERS; i++)
+            {
+                if (_fingers[i].Active && _fingers[i].ContactId == contactId)
+                {
+                    _fingers[i].CurX = x;
+                    _fingers[i].CurY = y;
+                    _fingers[i].LastSeenMs = nowMs;
+                    return;
+                }
+                if (!_fingers[i].Active && freeSlot == -1)
+                {
+                    freeSlot = i;
+                }
+            }
+
+            if (freeSlot != -1)
+            {
+                _fingers[freeSlot].Active = true;
+                _fingers[freeSlot].ContactId = contactId;
+                _fingers[freeSlot].StartX = x;
+                _fingers[freeSlot].StartY = y;
+                _fingers[freeSlot].CurX = x;
+                _fingers[freeSlot].CurY = y;
+                _fingers[freeSlot].LastSeenMs = nowMs;
+            }
+        }
+
+        private static void RemoveTrackedFinger(int contactId)
+        {
+            for (int i = 0; i < MAX_TRACKED_FINGERS; i++)
+            {
+                if (_fingers[i].Active && _fingers[i].ContactId == contactId)
+                {
+                    _fingers[i].Active = false;
+                    return;
+                }
+            }
+        }
+
+        private static void ResetTrackedTouchSession()
+        {
+            for (int i = 0; i < MAX_TRACKED_FINGERS; i++)
+            {
+                _fingers[i].Active = false;
+            }
+            _twoFingerLocked = false;
+            _gestureDisqualified = false;
+            _gestureFiredInSession = false;
+            _firedDirection = 0;
+        }
+
+        // ============================================================
+        // 9. LOW-LEVEL MOUSE HOOK (Corner Touch + Task View Scroll + Engine 2 HWheel)
+        // ============================================================
         private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode >= 0)
@@ -653,90 +1344,73 @@ namespace HotCornersDaemon
                         }
                     }
                 }
-                else if (_enableTaskViewScroll && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL))
+                else if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
                 {
                     MSLLHOOKSTRUCT hookStruct = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    if ((hookStruct.flags & LLMHF_INJECTED) == 0 && IsTaskViewOpen())
+                    if ((hookStruct.flags & LLMHF_INJECTED) == 0)
                     {
                         short rawDelta = unchecked((short)((uint)hookStruct.mouseData >> 16));
-                        if (rawDelta != 0)
+                        long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
+
+                        // Priority A: Task View Open -> Scroll switches Virtual Desktops
+                        if (_enableTaskViewScroll && IsTaskViewOpen())
                         {
-                            int stepDelta = (msg == WM_MOUSEWHEEL) ? -rawDelta : rawDelta;
-                            long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
-
-                            if ((nowMs - _lastWheelTick) > SCROLL_ACCUM_RESET_MS ||
-                                (_scrollAccum != 0 && Math.Sign(_scrollAccum) != Math.Sign(stepDelta)))
-                            {
-                                _scrollAccum = 0;
-                            }
-
-                            _lastWheelTick = nowMs;
-                            _scrollAccum += stepDelta;
-
-                            if (Math.Abs(_scrollAccum) >= WHEEL_THRESHOLD)
-                            {
-                                bool goRight = (_scrollAccum > 0);
-                                _scrollAccum = 0;
-
-                                if ((nowMs - _lastScrollSwitchTick) >= SCROLL_SWITCH_COOLDOWN_MS)
-                                {
-                                    _lastScrollSwitchTick = nowMs;
-                                    SwitchVirtualDesktopAsync(goRight);
-                                }
-                            }
-                        }
-
-                        return (IntPtr)1;
-                    }
-                }
-                else if (_enableExplorerSwipe && msg == WM_MOUSEHWHEEL)
-                {
-                    MSLLHOOKSTRUCT hookStruct = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    if ((hookStruct.flags & LLMHF_INJECTED) == 0 && !IsMouseButtonPressed() && !IsAnyModifierDown())
-                    {
-                        IntPtr targetExplorer = GetExplorerWindowTarget(hookStruct.pt);
-                        if (targetExplorer != IntPtr.Zero)
-                        {
-                            short rawDelta = unchecked((short)((uint)hookStruct.mouseData >> 16));
                             if (rawDelta != 0)
                             {
-                                long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
+                                int stepDelta = (msg == WM_MOUSEWHEEL) ? -rawDelta : rawDelta;
 
-                                if ((nowMs - _lastExplorerWheelTick) > EXPLORER_SWIPE_ACCUM_RESET_MS ||
-                                    (_explorerSwipeAccum != 0 && Math.Sign(_explorerSwipeAccum) != Math.Sign(rawDelta)))
+                                if ((nowMs - _lastWheelTick) > SCROLL_ACCUM_RESET_MS ||
+                                    (_scrollAccum != 0 && Math.Sign(_scrollAccum) != Math.Sign(stepDelta)))
                                 {
-                                    _explorerSwipeAccum = 0;
-                                    _explorerSwipeTriggeredInGesture = false;
+                                    _scrollAccum = 0;
                                 }
 
-                                _lastExplorerWheelTick = nowMs;
-                                _explorerSwipeAccum += rawDelta;
+                                _lastWheelTick = nowMs;
+                                _scrollAccum += stepDelta;
 
-                                LogDaemon(string.Format("WM_MOUSEHWHEEL rawDelta={0} accum={1} triggered={2}",
-                                    rawDelta, _explorerSwipeAccum, _explorerSwipeTriggeredInGesture));
-
-                                if (!_explorerSwipeTriggeredInGesture && Math.Abs(_explorerSwipeAccum) >= EXPLORER_SWIPE_THRESHOLD)
+                                if (Math.Abs(_scrollAccum) >= WHEEL_THRESHOLD)
                                 {
-                                    if ((nowMs - _lastExplorerNavTick) >= EXPLORER_SWIPE_COOLDOWN_MS)
+                                    bool goRight = (_scrollAccum > 0);
+                                    _scrollAccum = 0;
+
+                                    if ((nowMs - _lastScrollSwitchTick) >= SCROLL_SWITCH_COOLDOWN_MS)
                                     {
-                                        _explorerSwipeTriggeredInGesture = true;
-                                        _lastExplorerNavTick = nowMs;
-
-                                        // Standard browser convention:
-                                        // Swipe Right (delta > 0) -> History Back (Alt + Left)
-                                        // Swipe Left  (delta < 0) -> History Forward (Alt + Right)
-                                        bool goForward = (_explorerSwipeAccum < 0);
-                                        if (_invertExplorerSwipe)
-                                        {
-                                            goForward = !goForward;
-                                        }
-
-                                        NavigateExplorerHistoryAsync(targetExplorer, goForward);
+                                        _lastScrollSwitchTick = nowMs;
+                                        SwitchVirtualDesktopAsync(goRight);
                                     }
                                 }
                             }
 
                             return (IntPtr)1;
+                        }
+
+                        // Priority B (Engine 2 Fallback): Horizontal Wheel in File Explorer
+                        // Only runs if Raw Input Touchpad Sink didn't just handle an active touchpad stroke
+                        if (msg == WM_MOUSEHWHEEL && _enableExplorerSwipe && rawDelta != 0 &&
+                            (nowMs - _lastRawTouchpadTick) > 200)
+                        {
+                            IntPtr explorerHwnd = GetExplorerWindowTarget(hookStruct.pt);
+                            if (explorerHwnd != IntPtr.Zero)
+                            {
+                                if ((nowMs - _lastExplorerWheelTick) > EXPLORER_SWIPE_RESET_MS ||
+                                    (_explorerSwipeAccum != 0 && Math.Sign(_explorerSwipeAccum) != Math.Sign(rawDelta)))
+                                {
+                                    _explorerSwipeAccum = 0;
+                                }
+
+                                _lastExplorerWheelTick = nowMs;
+                                _explorerSwipeAccum += rawDelta;
+
+                                if (Math.Abs(_explorerSwipeAccum) >= EXPLORER_HWHEEL_THRESHOLD)
+                                {
+                                    // On Windows Precision Touchpad natural h-scroll:
+                                    // Swipe Right (Left-to-Right) emits negative WM_MOUSEHWHEEL -> Back
+                                    // Swipe Left (Right-to-Left) emits positive WM_MOUSEHWHEEL -> Forward
+                                    bool goForward = (_explorerSwipeAccum > 0);
+                                    _explorerSwipeAccum = 0;
+                                    NavigateExplorerHistoryAsync(explorerHwnd, goForward, nowMs);
+                                }
+                            }
                         }
                     }
                 }
@@ -745,9 +1419,9 @@ namespace HotCornersDaemon
             return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
         }
 
-        // =====================================================================
-        // 7. LOW-LEVEL KEYBOARD HOOK (F1->Alt+Tab, F9/F10->Desktop, Vol->Arrows)
-        // =====================================================================
+        // ============================================================
+        // 10. LOW-LEVEL KEYBOARD HOOK (F1->Alt+Tab, F9/F10->Desktop, Vol->Arrows)
+        // ============================================================
         private static bool IsKeyDown(ushort vk)
         {
             return (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -837,9 +1511,9 @@ namespace HotCornersDaemon
             return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
         }
 
-        // =====================================================================
-        // 8. ASYNC ACTION & DESKTOP SWITCH DISPATCH
-        // =====================================================================
+        // ============================================================
+        // 11. ASYNC ACTION & DESKTOP SWITCH DISPATCH
+        // ============================================================
         private static bool IsMouseButtonPressed()
         {
             return IsKeyDown(0x01) || IsKeyDown(0x02);
@@ -917,115 +1591,6 @@ namespace HotCornersDaemon
                 }
                 catch
                 {
-                    ReleaseStuckModifiers();
-                }
-            });
-        }
-
-        private static void LogDaemon(string text)
-        {
-            try
-            {
-                string logPath = @"E:\Windows Configurations\HotCorners.log";
-                System.IO.File.AppendAllText(logPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + text + "\r\n");
-            }
-            catch { }
-        }
-
-        private static bool IsExplorerRootWindow(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return false;
-
-            StringBuilder cls = new StringBuilder(64);
-            if (GetClassName(hwnd, cls, cls.Capacity) == 0) return false;
-
-            string className = cls.ToString();
-            return string.Equals(className, "CabinetWClass", StringComparison.Ordinal) ||
-                   string.Equals(className, "ExploreWClass", StringComparison.Ordinal);
-        }
-
-        private static IntPtr GetExplorerWindowTarget(POINT pt)
-        {
-            // 1. Check window directly under mouse cursor
-            IntPtr hwndUnderCursor = WindowFromPoint(pt);
-            if (hwndUnderCursor != IntPtr.Zero)
-            {
-                IntPtr root = GetAncestor(hwndUnderCursor, GA_ROOT);
-                if (root != IntPtr.Zero && IsExplorerRootWindow(root))
-                {
-                    return root;
-                }
-
-                IntPtr rootOwner = GetAncestor(hwndUnderCursor, GA_ROOTOWNER);
-                if (rootOwner != IntPtr.Zero && IsExplorerRootWindow(rootOwner))
-                {
-                    return rootOwner;
-                }
-            }
-
-            // 2. Fallback to active foreground window if it is File Explorer
-            IntPtr fg = GetForegroundWindow();
-            if (fg != IntPtr.Zero)
-            {
-                if (IsExplorerRootWindow(fg))
-                {
-                    return fg;
-                }
-
-                IntPtr fgRoot = GetAncestor(fg, GA_ROOT);
-                if (fgRoot != IntPtr.Zero && IsExplorerRootWindow(fgRoot))
-                {
-                    return fgRoot;
-                }
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static void NavigateExplorerHistoryAsync(IntPtr targetHwnd, bool goForward)
-        {
-            ThreadPool.QueueUserWorkItem((state) =>
-            {
-                try
-                {
-                    if (targetHwnd == IntPtr.Zero || !IsExplorerRootWindow(targetHwnd))
-                    {
-                        IntPtr fg = GetForegroundWindow();
-                        if (IsExplorerRootWindow(fg))
-                        {
-                            targetHwnd = fg;
-                        }
-                    }
-
-                    if (targetHwnd != IntPtr.Zero)
-                    {
-                        IntPtr fg = GetForegroundWindow();
-                        if (fg != targetHwnd)
-                        {
-                            SetForegroundWindow(targetHwnd);
-                            Thread.Sleep(20);
-                        }
-
-                        // Method 1: Win32 WM_APPCOMMAND (Instant, non-interfering, 100% reliable for Explorer)
-                        uint cmd = goForward ? (uint)APPCOMMAND_BROWSER_FORWARD : (uint)APPCOMMAND_BROWSER_BACKWARD;
-                        PostMessage(targetHwnd, WM_APPCOMMAND, targetHwnd, (IntPtr)(cmd << 16));
-
-                        // Method 2: Also send VK_BROWSER_BACK / VK_BROWSER_FORWARD hardware input
-                        ushort navKey = goForward ? VK_BROWSER_FORWARD : VK_BROWSER_BACK;
-                        INPUT[] seq = new INPUT[]
-                        {
-                            MakeKeyInput(navKey, true, true),
-                            MakeKeyInput(navKey, false, true)
-                        };
-                        SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
-
-                        LogDaemon(string.Format("Swipe Action: Navigated {0} on Explorer HWND 0x{1:X}",
-                            goForward ? "FORWARD" : "BACKWARD", targetHwnd.ToInt64()));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    LogDaemon("NavigateExplorerHistoryAsync error: " + ex.Message);
                     ReleaseStuckModifiers();
                 }
             });
@@ -1112,14 +1677,14 @@ namespace HotCornersDaemon
             }
         }
 
-        // =====================================================================
-        // 9. SYSTEM TRAY ICON & INDEPENDENT ON/OFF MENU CONTROLS
-        // =====================================================================
+        // ============================================================
+        // 12. SYSTEM TRAY ICON & INDEPENDENT ON/OFF MENU CONTROLS
+        // ============================================================
         private static void InitializeTrayIcon()
         {
             ContextMenu trayMenu = new ContextMenu();
 
-            // Section 1: Hot Corners & Scroll Switching
+            // Section 1: Hot Corners, Task View Scroll & Explorer Touchpad Swipe
             _menuTopLeftEnabled = new MenuItem("Hot Corner: Upper-Left Enabled", (s, e) =>
             {
                 _enableTopLeft = !_enableTopLeft;
@@ -1152,18 +1717,11 @@ namespace HotCornersDaemon
                 UpdateTrayMenu();
             });
 
-            // Section: File Explorer 2-Finger Swipe History Navigation
-            _menuExplorerSwipe = new MenuItem("File Explorer: 2-Finger Swipe History (Back / Forward)", (s, e) =>
+            _menuExplorerSwipe = new MenuItem("File Explorer: 2-Finger Swipe Back / Forward", (s, e) =>
             {
                 _enableExplorerSwipe = !_enableExplorerSwipe;
                 SaveIntPref(REG_VAL_EXPLORER_SWIPE_ON, _enableExplorerSwipe ? 1 : 0);
-                UpdateTrayMenu();
-            });
-
-            _menuExplorerSwipeInvert = new MenuItem("   Invert Swipe Direction (Swipe Left = Back)", (s, e) =>
-            {
-                _invertExplorerSwipe = !_invertExplorerSwipe;
-                SaveIntPref(REG_VAL_EXPLORER_SWIPE_INVERT, _invertExplorerSwipe ? 1 : 0);
+                ResetTrackedTouchSession();
                 UpdateTrayMenu();
             });
 
@@ -1196,9 +1754,7 @@ namespace HotCornersDaemon
             trayMenu.MenuItems.Add(_menuTaskView);
             trayMenu.MenuItems.Add(_menuAltTabPopup);
             trayMenu.MenuItems.Add(_menuScrollDesktops);
-            trayMenu.MenuItems.Add("-");
             trayMenu.MenuItems.Add(_menuExplorerSwipe);
-            trayMenu.MenuItems.Add(_menuExplorerSwipeInvert);
             trayMenu.MenuItems.Add("-");
             trayMenu.MenuItems.Add(_menuF1AltTab);
             trayMenu.MenuItems.Add(_menuF9F10Desktop);
@@ -1264,11 +1820,6 @@ namespace HotCornersDaemon
             }
             if (_menuScrollDesktops != null) _menuScrollDesktops.Checked = _enableTaskViewScroll;
             if (_menuExplorerSwipe != null) _menuExplorerSwipe.Checked = _enableExplorerSwipe;
-            if (_menuExplorerSwipeInvert != null)
-            {
-                _menuExplorerSwipeInvert.Enabled = _enableExplorerSwipe;
-                _menuExplorerSwipeInvert.Checked = _enableExplorerSwipe && _invertExplorerSwipe;
-            }
             if (_menuF1AltTab != null) _menuF1AltTab.Checked = _enableF1AltTab;
             if (_menuF9F10Desktop != null) _menuF9F10Desktop.Checked = _enableF9F10Desktop;
             if (_menuVolArrows != null) _menuVolArrows.Checked = _enableVolArrows;
@@ -1282,8 +1833,8 @@ namespace HotCornersDaemon
                 else
                 {
                     _TrayIcon.Text = _topLeftAction == CornerAction.TaskView
-                        ? "Hot Corners (Top-Left: Task View + Scroll)"
-                        : "Hot Corners (Top-Left: Alt+Tab Switcher)";
+                        ? "Hot Corners (Top-Left: Task View + Explorer Swipe)"
+                        : "Hot Corners (Top-Left: Alt+Tab + Explorer Swipe)";
                 }
             }
         }
@@ -1298,17 +1849,32 @@ namespace HotCornersDaemon
                 Opacity = 0;
             }
 
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                RegisterTouchpadRawInput(this.Handle);
+            }
+
             protected override void SetVisibleCore(bool value)
             {
+                if (!this.IsHandleCreated)
+                {
+                    CreateHandle();
+                }
                 base.SetVisibleCore(false);
             }
 
             protected override void WndProc(ref Message m)
             {
-                if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE)
+                if (m.Msg == WM_INPUT)
+                {
+                    ProcessRawTouchpadInput(m.LParam);
+                }
+                else if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE)
                 {
                     UpdateScreenMetrics();
                     RepairTaskSwitchingIfMinimized(false);
+                    RegisterTouchpadRawInput(this.Handle);
                 }
                 base.WndProc(ref m);
             }
@@ -1339,6 +1905,22 @@ namespace HotCornersDaemon
                 _mouseHookHandle = IntPtr.Zero;
             }
 
+            foreach (KeyValuePair<IntPtr, TouchpadDeviceCache> kvp in _DeviceCache)
+            {
+                if (kvp.Value.PreparsedData != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(kvp.Value.PreparsedData);
+                }
+            }
+            _DeviceCache.Clear();
+
+            if (_rawInputBuffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_rawInputBuffer);
+                _rawInputBuffer = IntPtr.Zero;
+                _rawInputBufferSize = 0;
+            }
+
             if (_TrayIcon != null)
             {
                 _TrayIcon.Visible = false;
@@ -1352,20 +1934,19 @@ namespace HotCornersDaemon
             }
         }
 
-        // =====================================================================
-        // 10. BUILT-IN DIAGNOSTICS (HotCorners.exe --verify)
-        // =====================================================================
+        // ============================================================
+        // 13. BUILT-IN DIAGNOSTICS (HotCorners.exe --verify)
+        // ============================================================
         private static void RunVerificationDiagnostics()
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("=== Windows Hot Corners Verification Report ===");
-            sb.AppendFormat("Upper-Left Hot Corner   : {0} ({1})\r\n",
+            sb.AppendFormat("Upper-Left Hot Corner  : {0} ({1})\r\n",
                 _enableTopLeft ? "ON" : "OFF",
                 _topLeftAction == CornerAction.TaskView ? "Task View / Win+Tab" : "Window Switcher / Ctrl+Alt+Tab");
             sb.AppendFormat("Task View Scroll Switch : {0}\r\n", _enableTaskViewScroll ? "ON" : "OFF");
-            sb.AppendFormat("Explorer 2-Finger Swipe : {0} (Direction: {1})\r\n",
-                _enableExplorerSwipe ? "ON" : "OFF",
-                _invertExplorerSwipe ? "Inverted (Left=Back, Right=Fwd)" : "Standard Browser (Right=Back, Left=Fwd)");
+            sb.AppendFormat("Explorer 2-Finger Swipe : {0} (RawInput HID 0x0D/0x05 + HWheel Fallback)\r\n",
+                _enableExplorerSwipe ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F1 -> Alt+Tab  : {0}\r\n", _enableF1AltTab ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F9/F10 -> Desk : {0}\r\n", _enableF9F10Desktop ? "ON" : "OFF");
             sb.AppendFormat("Shortcut Vol -> Arrows  : {0}\r\n", _enableVolArrows ? "ON" : "OFF");
@@ -1380,7 +1961,7 @@ namespace HotCornersDaemon
                 RECT r; GetWindowRect(hTS, out r);
                 WINDOWPLACEMENT wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
                 GetWindowPlacement(hTS, ref wp);
-                sb.AppendFormat("Task Switching HWND     : 0x{0:X} | Rect=({1},{2},{3},{4}) | showCmd={5} | IsIconic={6}\r\n",
+                sb.AppendFormat("Task Switching HWND    : 0x{0:X} | Rect=({1},{2},{3},{4}) | showCmd={5} | IsIconic={6}\r\n",
                     hTS.ToInt64(), r.Left, r.Top, r.Right, r.Bottom, wp.showCmd, IsIconic(hTS));
             }
 
