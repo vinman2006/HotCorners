@@ -2,15 +2,19 @@
  * HotCorners.cs — Native Win32 Hot Corners & Ergonomic Shortcuts Daemon for Windows 11 & 10
  * Configuration:
  *   1. Upper-Left Corner (Strict 0..4px Touch) -> Windows Task View (Win + Tab) [On/Off & Mode Toggleable].
- *   2. GNOME / Linux-Style Scroll-to-Switch-Desktops inside Task View [On/Off Toggleable]:
+ *   2. File Explorer 2-Finger Swipe History Navigation [On/Off Toggleable & Invertible]:
+ *      Like modern browsers (Chrome, Edge, Safari), two-finger horizontal swipe on precision trackpad
+ *      or horizontal tilt wheel navigates Back (Swipe Right / Alt+Left) and Forward (Swipe Left / Alt+Right)
+ *      in Windows File Explorer along folder history with zero lag and zero bloat.
+ *   3. GNOME / Linux-Style Scroll-to-Switch-Desktops inside Task View [On/Off Toggleable]:
  *      While Task View (Win + Tab) is open, Mouse Wheel / Precision Touchpad scroll switches Virtual Desktops
  *      seamlessly while keeping Task View visible.
- *   3. Independent Keyboard Shortcuts (Each individually On/Off toggleable & persisted in HKCU):
+ *   4. Independent Keyboard Shortcuts (Each individually On/Off toggleable & persisted in HKCU):
  *        - F1 -> Alt + Tab (atomic press & release quick switch)
  *        - F9 / F10 -> Virtual Desktop Left / Right (Ctrl + Win + Left / Right)
  *        - Volume Up / Down -> Right / Left Arrow
- *   4. Zero-CPU SetWinEventHook Self-Healing Guard for Windows 11 'Task Switching' (Alt+Tab) Popup.
- *   5. Bottom corners & bottom edge remain 100% untouched stock Windows native behavior.
+ *   5. Zero-CPU SetWinEventHook Self-Healing Guard for Windows 11 'Task Switching' (Alt+Tab) Popup.
+ *   6. Bottom corners & bottom edge remain 100% untouched stock Windows native behavior.
  *
  * Compilation (.NET Framework 4.8 Built-in Compiler):
  *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /win32icon:HotCorners.ico /out:HotCorners.exe HotCorners.cs
@@ -42,6 +46,8 @@ namespace HotCornersDaemon
         private const string REG_VAL_ACTION = "TopLeftMode";
         private const string REG_VAL_TOPLEFT_ON = "TopLeftEnabled";
         private const string REG_VAL_SCROLL_ON = "TaskViewScrollEnabled";
+        private const string REG_VAL_EXPLORER_SWIPE_ON = "ExplorerSwipeEnabled";
+        private const string REG_VAL_EXPLORER_SWIPE_INVERT = "ExplorerSwipeInvert";
         private const string REG_VAL_F1_ALTTAB = "ShortcutF1AltTab";
         private const string REG_VAL_F9F10_VD = "ShortcutF9F10Desktop";
         private const string REG_VAL_VOL_ARROWS = "ShortcutVolArrows";
@@ -49,6 +55,8 @@ namespace HotCornersDaemon
         private static CornerAction _topLeftAction = CornerAction.TaskView;
         private static bool _enableTopLeft = true;
         private static bool _enableTaskViewScroll = true;
+        private static bool _enableExplorerSwipe = true;
+        private static bool _invertExplorerSwipe = false;
         private static bool _enableF1AltTab = true;
         private static bool _enableF9F10Desktop = true;
         private static bool _enableVolArrows = false;
@@ -64,6 +72,10 @@ namespace HotCornersDaemon
         private const int WHEEL_THRESHOLD = 120;               // 1 standard wheel notch (accumulates touchpad deltas)
         private const long SCROLL_SWITCH_COOLDOWN_MS = 150;    // Cooldown between desktop steps while scrolling (ms)
         private const long SCROLL_ACCUM_RESET_MS = 350;        // Reset partial touchpad accumulation after idle pause
+
+        private const int EXPLORER_SWIPE_THRESHOLD = 70;              // Lowered for effortless, natural 2-finger flicks
+        private const long EXPLORER_SWIPE_COOLDOWN_MS = 300;          // Cooldown between navigation triggers (ms)
+        private const long EXPLORER_SWIPE_ACCUM_RESET_MS = 350;       // Reset partial touchpad accumulation after idle pause
 
         // =====================================================================
         // 2. WIN32 API DECLARATIONS
@@ -107,6 +119,8 @@ namespace HotCornersDaemon
         private const ushort VK_RMENU = 0xA5;
         private const ushort VK_VOLUME_DOWN = 0xAE;
         private const ushort VK_VOLUME_UP = 0xAF;
+        private const ushort VK_BROWSER_BACK = 0xA6;
+        private const ushort VK_BROWSER_FORWARD = 0xA7;
 
         private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         private const uint KEYEVENTF_KEYUP = 0x0002;
@@ -300,6 +314,27 @@ namespace HotCornersDaemon
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        private const uint GA_ROOT = 2;
+        private const uint GA_ROOTOWNER = 3;
+
+        private const uint WM_APPCOMMAND = 0x0319;
+        private const int APPCOMMAND_BROWSER_BACKWARD = 1;
+        private const int APPCOMMAND_BROWSER_FORWARD = 2;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT Point);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
         // =====================================================================
         // 3. DAEMON STATE
         // =====================================================================
@@ -323,6 +358,11 @@ namespace HotCornersDaemon
         private static long _lastWheelTick = 0;
         private static long _lastScrollSwitchTick = 0;
 
+        private static int _explorerSwipeAccum = 0;
+        private static long _lastExplorerWheelTick = 0;
+        private static long _lastExplorerNavTick = 0;
+        private static bool _explorerSwipeTriggeredInGesture = false;
+
         private static bool _f1Down = false;
         private static bool _f9Down = false;
         private static bool _f10Down = false;
@@ -335,6 +375,8 @@ namespace HotCornersDaemon
         private static MenuItem _menuTaskView;
         private static MenuItem _menuAltTabPopup;
         private static MenuItem _menuScrollDesktops;
+        private static MenuItem _menuExplorerSwipe;
+        private static MenuItem _menuExplorerSwipeInvert;
         private static MenuItem _menuF1AltTab;
         private static MenuItem _menuF9F10Desktop;
         private static MenuItem _menuVolArrows;
@@ -445,6 +487,8 @@ namespace HotCornersDaemon
 
                     _enableTopLeft = ReadBoolPref(key, REG_VAL_TOPLEFT_ON, true);
                     _enableTaskViewScroll = ReadBoolPref(key, REG_VAL_SCROLL_ON, true);
+                    _enableExplorerSwipe = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_ON, true);
+                    _invertExplorerSwipe = ReadBoolPref(key, REG_VAL_EXPLORER_SWIPE_INVERT, false);
                     _enableF1AltTab = ReadBoolPref(key, REG_VAL_F1_ALTTAB, true);
                     _enableF9F10Desktop = ReadBoolPref(key, REG_VAL_F9F10_VD, true);
                     _enableVolArrows = ReadBoolPref(key, REG_VAL_VOL_ARROWS, false);
@@ -645,6 +689,57 @@ namespace HotCornersDaemon
                         return (IntPtr)1;
                     }
                 }
+                else if (_enableExplorerSwipe && msg == WM_MOUSEHWHEEL)
+                {
+                    MSLLHOOKSTRUCT hookStruct = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    if ((hookStruct.flags & LLMHF_INJECTED) == 0 && !IsMouseButtonPressed() && !IsAnyModifierDown())
+                    {
+                        IntPtr targetExplorer = GetExplorerWindowTarget(hookStruct.pt);
+                        if (targetExplorer != IntPtr.Zero)
+                        {
+                            short rawDelta = unchecked((short)((uint)hookStruct.mouseData >> 16));
+                            if (rawDelta != 0)
+                            {
+                                long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
+
+                                if ((nowMs - _lastExplorerWheelTick) > EXPLORER_SWIPE_ACCUM_RESET_MS ||
+                                    (_explorerSwipeAccum != 0 && Math.Sign(_explorerSwipeAccum) != Math.Sign(rawDelta)))
+                                {
+                                    _explorerSwipeAccum = 0;
+                                    _explorerSwipeTriggeredInGesture = false;
+                                }
+
+                                _lastExplorerWheelTick = nowMs;
+                                _explorerSwipeAccum += rawDelta;
+
+                                LogDaemon(string.Format("WM_MOUSEHWHEEL rawDelta={0} accum={1} triggered={2}",
+                                    rawDelta, _explorerSwipeAccum, _explorerSwipeTriggeredInGesture));
+
+                                if (!_explorerSwipeTriggeredInGesture && Math.Abs(_explorerSwipeAccum) >= EXPLORER_SWIPE_THRESHOLD)
+                                {
+                                    if ((nowMs - _lastExplorerNavTick) >= EXPLORER_SWIPE_COOLDOWN_MS)
+                                    {
+                                        _explorerSwipeTriggeredInGesture = true;
+                                        _lastExplorerNavTick = nowMs;
+
+                                        // Standard browser convention:
+                                        // Swipe Right (delta > 0) -> History Back (Alt + Left)
+                                        // Swipe Left  (delta < 0) -> History Forward (Alt + Right)
+                                        bool goForward = (_explorerSwipeAccum < 0);
+                                        if (_invertExplorerSwipe)
+                                        {
+                                            goForward = !goForward;
+                                        }
+
+                                        NavigateExplorerHistoryAsync(targetExplorer, goForward);
+                                    }
+                                }
+                            }
+
+                            return (IntPtr)1;
+                        }
+                    }
+                }
             }
 
             return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
@@ -827,6 +922,115 @@ namespace HotCornersDaemon
             });
         }
 
+        private static void LogDaemon(string text)
+        {
+            try
+            {
+                string logPath = @"E:\Windows Configurations\HotCorners.log";
+                System.IO.File.AppendAllText(logPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + text + "\r\n");
+            }
+            catch { }
+        }
+
+        private static bool IsExplorerRootWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+
+            StringBuilder cls = new StringBuilder(64);
+            if (GetClassName(hwnd, cls, cls.Capacity) == 0) return false;
+
+            string className = cls.ToString();
+            return string.Equals(className, "CabinetWClass", StringComparison.Ordinal) ||
+                   string.Equals(className, "ExploreWClass", StringComparison.Ordinal);
+        }
+
+        private static IntPtr GetExplorerWindowTarget(POINT pt)
+        {
+            // 1. Check window directly under mouse cursor
+            IntPtr hwndUnderCursor = WindowFromPoint(pt);
+            if (hwndUnderCursor != IntPtr.Zero)
+            {
+                IntPtr root = GetAncestor(hwndUnderCursor, GA_ROOT);
+                if (root != IntPtr.Zero && IsExplorerRootWindow(root))
+                {
+                    return root;
+                }
+
+                IntPtr rootOwner = GetAncestor(hwndUnderCursor, GA_ROOTOWNER);
+                if (rootOwner != IntPtr.Zero && IsExplorerRootWindow(rootOwner))
+                {
+                    return rootOwner;
+                }
+            }
+
+            // 2. Fallback to active foreground window if it is File Explorer
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                if (IsExplorerRootWindow(fg))
+                {
+                    return fg;
+                }
+
+                IntPtr fgRoot = GetAncestor(fg, GA_ROOT);
+                if (fgRoot != IntPtr.Zero && IsExplorerRootWindow(fgRoot))
+                {
+                    return fgRoot;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static void NavigateExplorerHistoryAsync(IntPtr targetHwnd, bool goForward)
+        {
+            ThreadPool.QueueUserWorkItem((state) =>
+            {
+                try
+                {
+                    if (targetHwnd == IntPtr.Zero || !IsExplorerRootWindow(targetHwnd))
+                    {
+                        IntPtr fg = GetForegroundWindow();
+                        if (IsExplorerRootWindow(fg))
+                        {
+                            targetHwnd = fg;
+                        }
+                    }
+
+                    if (targetHwnd != IntPtr.Zero)
+                    {
+                        IntPtr fg = GetForegroundWindow();
+                        if (fg != targetHwnd)
+                        {
+                            SetForegroundWindow(targetHwnd);
+                            Thread.Sleep(20);
+                        }
+
+                        // Method 1: Win32 WM_APPCOMMAND (Instant, non-interfering, 100% reliable for Explorer)
+                        uint cmd = goForward ? (uint)APPCOMMAND_BROWSER_FORWARD : (uint)APPCOMMAND_BROWSER_BACKWARD;
+                        PostMessage(targetHwnd, WM_APPCOMMAND, targetHwnd, (IntPtr)(cmd << 16));
+
+                        // Method 2: Also send VK_BROWSER_BACK / VK_BROWSER_FORWARD hardware input
+                        ushort navKey = goForward ? VK_BROWSER_FORWARD : VK_BROWSER_BACK;
+                        INPUT[] seq = new INPUT[]
+                        {
+                            MakeKeyInput(navKey, true, true),
+                            MakeKeyInput(navKey, false, true)
+                        };
+                        SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
+
+                        LogDaemon(string.Format("Swipe Action: Navigated {0} on Explorer HWND 0x{1:X}",
+                            goForward ? "FORWARD" : "BACKWARD", targetHwnd.ToInt64()));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogDaemon("NavigateExplorerHistoryAsync error: " + ex.Message);
+                    ReleaseStuckModifiers();
+                }
+            });
+        }
+
         private static void TriggerTopLeftAsync()
         {
             if (IsMouseButtonPressed() || IsExclusiveFullscreenActive())
@@ -948,6 +1152,21 @@ namespace HotCornersDaemon
                 UpdateTrayMenu();
             });
 
+            // Section: File Explorer 2-Finger Swipe History Navigation
+            _menuExplorerSwipe = new MenuItem("File Explorer: 2-Finger Swipe History (Back / Forward)", (s, e) =>
+            {
+                _enableExplorerSwipe = !_enableExplorerSwipe;
+                SaveIntPref(REG_VAL_EXPLORER_SWIPE_ON, _enableExplorerSwipe ? 1 : 0);
+                UpdateTrayMenu();
+            });
+
+            _menuExplorerSwipeInvert = new MenuItem("   Invert Swipe Direction (Swipe Left = Back)", (s, e) =>
+            {
+                _invertExplorerSwipe = !_invertExplorerSwipe;
+                SaveIntPref(REG_VAL_EXPLORER_SWIPE_INVERT, _invertExplorerSwipe ? 1 : 0);
+                UpdateTrayMenu();
+            });
+
             // Section 2: Separate Independent Keyboard Shortcuts (On/Off)
             _menuF1AltTab = new MenuItem("Shortcut: F1 -> Alt + Tab (Switch && Release)", (s, e) =>
             {
@@ -977,6 +1196,9 @@ namespace HotCornersDaemon
             trayMenu.MenuItems.Add(_menuTaskView);
             trayMenu.MenuItems.Add(_menuAltTabPopup);
             trayMenu.MenuItems.Add(_menuScrollDesktops);
+            trayMenu.MenuItems.Add("-");
+            trayMenu.MenuItems.Add(_menuExplorerSwipe);
+            trayMenu.MenuItems.Add(_menuExplorerSwipeInvert);
             trayMenu.MenuItems.Add("-");
             trayMenu.MenuItems.Add(_menuF1AltTab);
             trayMenu.MenuItems.Add(_menuF9F10Desktop);
@@ -1041,6 +1263,12 @@ namespace HotCornersDaemon
                 _menuAltTabPopup.Checked = _enableTopLeft && (_topLeftAction == CornerAction.WindowSwitcher);
             }
             if (_menuScrollDesktops != null) _menuScrollDesktops.Checked = _enableTaskViewScroll;
+            if (_menuExplorerSwipe != null) _menuExplorerSwipe.Checked = _enableExplorerSwipe;
+            if (_menuExplorerSwipeInvert != null)
+            {
+                _menuExplorerSwipeInvert.Enabled = _enableExplorerSwipe;
+                _menuExplorerSwipeInvert.Checked = _enableExplorerSwipe && _invertExplorerSwipe;
+            }
             if (_menuF1AltTab != null) _menuF1AltTab.Checked = _enableF1AltTab;
             if (_menuF9F10Desktop != null) _menuF9F10Desktop.Checked = _enableF9F10Desktop;
             if (_menuVolArrows != null) _menuVolArrows.Checked = _enableVolArrows;
@@ -1135,6 +1363,9 @@ namespace HotCornersDaemon
                 _enableTopLeft ? "ON" : "OFF",
                 _topLeftAction == CornerAction.TaskView ? "Task View / Win+Tab" : "Window Switcher / Ctrl+Alt+Tab");
             sb.AppendFormat("Task View Scroll Switch : {0}\r\n", _enableTaskViewScroll ? "ON" : "OFF");
+            sb.AppendFormat("Explorer 2-Finger Swipe : {0} (Direction: {1})\r\n",
+                _enableExplorerSwipe ? "ON" : "OFF",
+                _invertExplorerSwipe ? "Inverted (Left=Back, Right=Fwd)" : "Standard Browser (Right=Back, Left=Fwd)");
             sb.AppendFormat("Shortcut F1 -> Alt+Tab  : {0}\r\n", _enableF1AltTab ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F9/F10 -> Desk : {0}\r\n", _enableF9F10Desktop ? "ON" : "OFF");
             sb.AppendFormat("Shortcut Vol -> Arrows  : {0}\r\n", _enableVolArrows ? "ON" : "OFF");

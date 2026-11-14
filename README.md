@@ -86,12 +86,13 @@ That's it!
 
 ---
 
-## 🎯 Corner Controls & Key Actions
+## 🎯 Controls & Key Actions
 
-| Corner | Default State | Action | Mechanism | Experience |
+| Context / Trigger | Default State | Action | Mechanism | Experience |
 | :---: | :---: | :---: | :---: | :--- |
-| ↖️ *(Top-Left)* | **ACTIVE** | **Task View (`Win + Tab`)** | `Shell.Application.WindowSwitcher()` | Opens Windows Task View (`Win + Tab`) with 0 synthetic keystrokes; tray-toggleable to **Alt+Tab Popup**. |
-| 🖱️ *(Inside Task View)* | **ACTIVE** | **Scroll Virtual Desktops** | `WH_MOUSE_LL` (`WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`) -> `Ctrl + Win + Left/Right` | Linux GNOME-style workspace switching: scroll wheel Up/Down (or 2-finger touchpad swipe) inside `Win + Tab` Task View switches desktops cleanly while keeping Task View open! |
+| ↖️ *(Top-Left Corner)* | **ACTIVE** | **Task View (`Win + Tab`)** | `Shell.Application.WindowSwitcher()` | Opens Windows Task View (`Win + Tab`) with 0 synthetic keystrokes; tray-toggleable to **Alt+Tab Popup**. |
+| 📁 *(File Explorer)* | **ACTIVE** | **2-Finger Swipe Back / Forward** | `WH_MOUSE_LL` (`WM_MOUSEHWHEEL`) ➔ `Alt + Left / Right` | Browser-like history navigation: 2-finger horizontal swipe on precision trackpad (or tilt wheel) navigates back (swipe right) and forward (swipe left) along folder history! Toggleable and invertible in tray. |
+| 🖱️ *(Inside Task View)* | **ACTIVE** | **Scroll Virtual Desktops** | `WH_MOUSE_LL` (`WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`) ➔ `Ctrl + Win + Left/Right` | Linux GNOME-style workspace switching: scroll wheel Up/Down (or 2-finger touchpad swipe) inside `Win + Tab` Task View switches desktops cleanly while keeping Task View open! |
 | ↙️ *(Bottom-Left)* | *Disabled (Native)* | **Previous Desktop** | `Ctrl + Win + Left` | Stock native Windows behavior by default; toggleable via `ENABLE_BOTTOM_LEFT`. |
 | ↘️ *(Bottom-Right)* | *Disabled (Native)* | **Next Desktop** | `Ctrl + Win + Right` | Stock native Windows behavior by default; toggleable via `ENABLE_BOTTOM_RIGHT`. |
 | ⬇️ *(Bottom Edge)* | **ACTIVE** | **Taskbar Auto-Hide** | Native Slide | Moves down to reveal taskbar 100% natively without interference. |
