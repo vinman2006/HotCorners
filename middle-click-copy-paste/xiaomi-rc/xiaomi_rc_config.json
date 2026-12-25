@@ -1,0 +1,84 @@
+{
+  "suppress_native_home": false,
+  "suppress_native_back": true,
+  "suppress_native_volume": true,
+  "repeat_delay_sec": 0.4,
+  "repeat_interval_sec": 0.06,
+  "volume_control": {
+    "step_percent": 1,
+    "cooldown_ms": 220,
+    "repeat_delay_sec": 0.55,
+    "repeat_interval_sec": 0.18
+  },
+  "mappings": {
+    "0x000C:0x0042": {
+      "name": "D-Pad Up",
+      "action": "key",
+      "key": "up"
+    },
+    "0x000C:0x0043": {
+      "name": "D-Pad Down",
+      "action": "key",
+      "key": "down"
+    },
+    "0x000C:0x0044": {
+      "name": "D-Pad Left",
+      "action": "key",
+      "key": "left"
+    },
+    "0x000C:0x0045": {
+      "name": "D-Pad Right",
+      "action": "key",
+      "key": "right"
+    },
+    "0x000C:0x0041": {
+      "name": "OK / Center",
+      "action": "key",
+      "key": "enter"
+    },
+    "0x000C:0x01A2": {
+      "name": "Apps -> Start",
+      "action": "key",
+      "key": "win",
+      "repeat": false
+    },
+    "0x000C:0x0224": {
+      "name": "Back -> Universal Back",
+      "action": "hotkey",
+      "keys": ["alt", "left"]
+    },
+    "0x000C:0x0223": {
+      "name": "Home (native browser home)",
+      "action": "passthrough"
+    },
+    "0x000C:0x00E9": {
+      "name": "Volume Up (low sensitivity)",
+      "action": "volume_up"
+    },
+    "0x000C:0x00EA": {
+      "name": "Volume Down (low sensitivity)",
+      "action": "volume_down"
+    },
+    "0x000C:0x0030": {
+      "name": "Power (left aside)",
+      "action": "ignore"
+    },
+    "0x000C:0x00CF": {
+      "name": "Assistant -> Wispr Flow (tap: Ctrl+Win+Space, hold: Ctrl+Win)",
+      "action": "hold_or_tap",
+      "hold_threshold_sec": 0.30,
+      "hold_keys": ["ctrl", "win"],
+      "tap_keys": ["ctrl", "win", "space"]
+    },
+    "0x000C:0x006A": {
+      "name": "Netflix (edit target or confirm with --learn)",
+      "action": "url",
+      "target": "https://www.youtube.com"
+    },
+    "0x000C:0x006B": {
+      "name": "Prime Video (edit target or confirm with --learn)",
+      "action": "url",
+      "target": "https://open.spotify.com"
+    }
+  }
+}
