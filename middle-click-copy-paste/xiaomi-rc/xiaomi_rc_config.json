@@ -2,6 +2,7 @@
   "suppress_native_home": false,
   "suppress_native_back": true,
   "suppress_native_volume": true,
+  "suppress_native_power": true,
   "repeat_delay_sec": 0.4,
   "repeat_interval_sec": 0.06,
   "volume_control": {
@@ -22,19 +23,52 @@
       "key": "down"
     },
     "0x000C:0x0044": {
-      "name": "D-Pad Left",
+      "name": "D-Pad Left (Arrow Left)",
       "action": "key",
-      "key": "left"
+      "key": "left",
+      "tap": true,
+      "repeat": false,
+      "cooldown_ms": 220
     },
     "0x000C:0x0045": {
-      "name": "D-Pad Right",
+      "name": "D-Pad Right (Arrow Right)",
       "action": "key",
-      "key": "right"
+      "key": "right",
+      "tap": true,
+      "repeat": false,
+      "cooldown_ms": 220
     },
     "0x000C:0x0041": {
-      "name": "OK / Center",
-      "action": "key",
-      "key": "enter"
+      "name": "OK / Center (YouTube: k, Video: Space, Other: Enter)",
+      "action": "context_key",
+      "repeat": false,
+      "rules": [
+        {
+          "name": "YouTube -> Play/Pause (k)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["youtube"],
+          "key": "k",
+          "tap": true
+        },
+        {
+          "name": "Streaming Video -> Play/Pause (Space)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["netflix", "prime video", "hotstar", "jiohotstar", "twitch", "vimeo", "coursera", "udemy", "bilibili", "disney+", "plex"],
+          "key": "space",
+          "tap": true
+        },
+        {
+          "name": "Media Player -> Play/Pause (Space)",
+          "processes": ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe", "wmplayer.exe", "video.ui.exe"],
+          "key": "space",
+          "tap": true
+        }
+      ],
+      "default": {
+        "name": "Send / Confirm (Enter)",
+        "key": "enter",
+        "tap": true
+      }
     },
     "0x000C:0x01A2": {
       "name": "Apps -> Start",
@@ -60,25 +94,79 @@
       "action": "volume_down"
     },
     "0x000C:0x0030": {
-      "name": "Power (left aside)",
-      "action": "ignore"
+      "name": "Power (single: Sleep, double: Shutdown)",
+      "action": "double_tap",
+      "double_tap_window_sec": 0.55,
+      "cooldown_ms": 150,
+      "lockout_sec": 1.0,
+      "single_action": {
+        "action": "sleep"
+      },
+      "double_action": {
+        "action": "shutdown",
+        "delay_sec": 2,
+        "message": "Xiaomi RC double-press: shutting down"
+      }
     },
     "0x000C:0x00CF": {
-      "name": "Assistant -> Wispr Flow (tap: Ctrl+Win+Space, hold: Ctrl+Win)",
-      "action": "hold_or_tap",
+      "name": "Assistant (text box: Wispr / 2x tap Esc, outside: local voice command)",
+      "action": "assistant_smart",
       "hold_threshold_sec": 0.30,
+      "double_tap_window_sec": 0.45,
+      "double_tap_keys": ["esc"],
       "hold_keys": ["ctrl", "win"],
-      "tap_keys": ["ctrl", "win", "space"]
+      "tap_keys": ["ctrl", "win", "space"],
+      "voice_commands_file": "voice_commands.json"
     },
-    "0x000C:0x006A": {
-      "name": "Netflix (edit target or confirm with --learn)",
-      "action": "url",
-      "target": "https://www.youtube.com"
+    "0x000C:0x01B8": {
+      "name": "Netflix (Video: Speed Slower Shift+<, Other: Previous Desktop)",
+      "action": "context_key",
+      "cooldown_ms": 150,
+      "rules": [
+        {
+          "name": "Video tab -> Speed Slower (Shift+<)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["youtube", "netflix", "prime video", "hotstar", "jiohotstar", "twitch", "vimeo", "coursera", "udemy", "bilibili", "disney+", "plex"],
+          "action": "hotkey",
+          "keys": ["shift", ","]
+        },
+        {
+          "name": "Media Player -> Speed Slower (Shift+<)",
+          "processes": ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe", "wmplayer.exe", "video.ui.exe", "microsoft.media.player.exe"],
+          "action": "hotkey",
+          "keys": ["shift", ","]
+        }
+      ],
+      "default": {
+        "name": "Previous Desktop (Ctrl+Win+Left)",
+        "action": "hotkey",
+        "keys": ["ctrl", "win", "left"]
+      }
     },
-    "0x000C:0x006B": {
-      "name": "Prime Video (edit target or confirm with --learn)",
-      "action": "url",
-      "target": "https://open.spotify.com"
+    "0x000C:0x006C": {
+      "name": "Prime Video (Video: Speed Faster Shift+>, Other: Next Desktop)",
+      "action": "context_key",
+      "cooldown_ms": 150,
+      "rules": [
+        {
+          "name": "Video tab -> Speed Faster (Shift+>)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["youtube", "netflix", "prime video", "hotstar", "jiohotstar", "twitch", "vimeo", "coursera", "udemy", "bilibili", "disney+", "plex"],
+          "action": "hotkey",
+          "keys": ["shift", "."]
+        },
+        {
+          "name": "Media Player -> Speed Faster (Shift+>)",
+          "processes": ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe", "wmplayer.exe", "video.ui.exe", "microsoft.media.player.exe"],
+          "action": "hotkey",
+          "keys": ["shift", "."]
+        }
+      ],
+      "default": {
+        "name": "Next Desktop (Ctrl+Win+Right)",
+        "action": "hotkey",
+        "keys": ["ctrl", "win", "right"]
+      }
     }
   }
 }

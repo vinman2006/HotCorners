@@ -1,0 +1,373 @@
+{
+  "settings": {
+    "model_dir": "~/.cache/xiaomi-rc-stt/moonshine-tiny-en-int8",
+    "num_threads": 1,
+    "sample_rate": 16000,
+    "mic_device": null,
+    "hold_threshold_sec": 0.30,
+    "silence_stop_sec": 0.85,
+    "max_record_sec": 4.5,
+    "max_hold_record_sec": 15.0,
+    "min_speech_sec": 0.20,
+    "speech_rms_threshold": 0.014,
+    "fuzzy_threshold": 78,
+    "show_toast": true,
+    "sound_feedback": false,
+    "hibernate_mic": true,
+    "auto_unload": {
+      "enabled": true,
+      "poll_sec": 5.0,
+      "unload_ram_percent": 80,
+      "reload_ram_percent": 72,
+      "unload_app_count": 5,
+      "reload_app_count": 3,
+      "unload_grace_sec": 10.0,
+      "reload_settle_sec": 12.0,
+      "temp_wake_hold_sec": 15.0,
+      "heavy_processes": []
+    },
+    "brave_path": "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+    "google_search_fallback": true,
+    "google_app_path": "C:\\Users\\VI\\AppData\\Local\\Google\\Google\\latest\\google.exe",
+    "google_app_hotkey": "f8",
+    "google_search_submit": true,
+    "google_search_on_tap_questions": true
+  },
+  "commands": [
+    {
+      "id": "fullscreen",
+      "phrases": [
+        "full screen",
+        "fullscreen",
+        "fool screen",
+        "make full screen",
+        "make video full screen",
+        "go full screen",
+        "enter full screen",
+        "big screen",
+        "maximize video"
+      ],
+      "action": "context_key",
+      "rules": [
+        {
+          "name": "YouTube -> Fullscreen (f)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["youtube", "twitch", "netflix", "prime video", "hotstar", "jiohotstar", "vimeo", "coursera", "udemy", "bilibili", "disney+"],
+          "key": "f"
+        },
+        {
+          "name": "Media Player -> Fullscreen (f)",
+          "processes": ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe"],
+          "key": "f"
+        }
+      ],
+      "default": {
+        "name": "Fullscreen (F11)",
+        "key": "f11"
+      }
+    },
+    {
+      "id": "exit_fullscreen",
+      "phrases": [
+        "exit full screen",
+        "leave full screen",
+        "close full screen",
+        "normal screen",
+        "small screen",
+        "exit fullscreen",
+        "unfullscreen",
+        "quit full screen"
+      ],
+      "action": "context_key",
+      "rules": [
+        {
+          "name": "Video -> Exit Fullscreen (Esc)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe", "vlc.exe", "mpv.exe"],
+          "key": "esc"
+        }
+      ],
+      "default": {
+        "name": "Escape",
+        "key": "esc"
+      }
+    },
+    {
+      "id": "play_pause",
+      "phrases": [
+        "play",
+        "pause",
+        "resume",
+        "play pause",
+        "pause video",
+        "play video",
+        "stop video",
+        "continue"
+      ],
+      "action": "context_key",
+      "rules": [
+        {
+          "name": "YouTube -> Play/Pause (k)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe"],
+          "title_keywords": ["youtube"],
+          "key": "k"
+        },
+        {
+          "name": "Streaming/Player -> Play/Pause (Space)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "arc.exe", "zen.exe", "vlc.exe", "mpv.exe"],
+          "title_keywords": ["netflix", "prime video", "hotstar", "jiohotstar", "twitch", "vimeo", "coursera", "udemy", "bilibili", "disney+"],
+          "key": "space"
+        },
+        {
+          "name": "Media Player -> Space",
+          "processes": ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe"],
+          "key": "space"
+        }
+      ],
+      "default": {
+        "name": "Media Play/Pause",
+        "key": "play_pause"
+      }
+    },
+    {
+      "id": "mute",
+      "phrases": ["mute", "unmute", "mute audio", "mute video", "toggle mute", "silence"],
+      "action": "context_key",
+      "rules": [
+        {
+          "name": "YouTube/Player -> Mute (m)",
+          "processes": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "vlc.exe", "mpv.exe"],
+          "title_keywords": ["youtube", "netflix", "twitch", "prime video", "vlc", "mpv"],
+          "key": "m"
+        }
+      ],
+      "default": {
+        "name": "System Mute",
+        "key": "volume_mute"
+      }
+    },
+    {
+      "id": "volume_up",
+      "phrases": ["volume up", "louder", "increase volume", "turn up volume", "sound up"],
+      "action": "volume_delta",
+      "delta_percent": 10
+    },
+    {
+      "id": "volume_down",
+      "phrases": ["volume down", "quieter", "lower volume", "decrease volume", "turn down volume", "sound down"],
+      "action": "volume_delta",
+      "delta_percent": -10
+    },
+    {
+      "id": "skip_forward",
+      "phrases": ["skip forward", "forward", "seek forward", "ahead", "go ahead", "next ten seconds"],
+      "action": "key",
+      "key": "right"
+    },
+    {
+      "id": "skip_back",
+      "phrases": ["rewind", "skip back", "go back ten", "back ten seconds", "seek back"],
+      "action": "key",
+      "key": "left"
+    },
+    {
+      "id": "speed_up",
+      "phrases": ["faster", "speed up", "increase speed", "play faster"],
+      "action": "hotkey",
+      "keys": ["shift", "."]
+    },
+    {
+      "id": "speed_down",
+      "phrases": ["slower", "slow down", "decrease speed", "play slower"],
+      "action": "hotkey",
+      "keys": ["shift", ","]
+    },
+    {
+      "id": "captions",
+      "phrases": ["captions", "subtitles", "toggle captions", "turn on captions", "turn off captions"],
+      "action": "key",
+      "key": "c"
+    },
+    {
+      "id": "theater_mode",
+      "phrases": ["theater mode", "theatre mode", "theater", "wide view"],
+      "action": "key",
+      "key": "t"
+    },
+    {
+      "id": "go_to_text_box",
+      "phrases": [
+        "go to text box",
+        "go to the text box",
+        "text box",
+        "textbox",
+        "text book",
+        "textbook",
+        "text books",
+        "thanks to books",
+        "tax box",
+        "tech box",
+        "next box",
+        "take box",
+        "go to textbook",
+        "go to text",
+        "go to box",
+        "open text box",
+        "click text box",
+        "focus text box",
+        "focus on text box",
+        "redirect to text box",
+        "agent text box",
+        "prompt box",
+        "message box",
+        "chat box",
+        "type here",
+        "go to input",
+        "input box"
+      ],
+      "action": "focus_text_box"
+    },
+    {
+      "id": "search_box",
+      "phrases": ["search", "search box", "go to search", "find"],
+      "action": "focus_search_box"
+    },
+    {
+      "id": "new_thread",
+      "phrases": [
+        "new thread",
+        "open new thread",
+        "create thread",
+        "create new thread",
+        "new chat",
+        "new conversation",
+        "start new thread",
+        "new dread",
+        "new tread",
+        "new read",
+        "new threat"
+      ],
+      "action": "new_thread"
+    },
+    {
+      "id": "open_youtube",
+      "phrases": ["youtube", "you tube", "utube", "open youtube", "go to youtube", "open you tube"],
+      "action": "open_url_or_focus",
+      "match_titles": ["youtube"],
+      "url": "https://www.youtube.com"
+    },
+    {
+      "id": "open_whatsapp",
+      "phrases": ["whatsapp", "whats app", "what app", "what's up", "open whatsapp", "go to whatsapp", "open whats app"],
+      "action": "open_url_or_focus",
+      "match_titles": ["whatsapp"],
+      "url": "https://web.whatsapp.com"
+    },
+    {
+      "id": "open_t3",
+      "phrases": ["open t3", "open t3 code", "t3 code", "go to t3", "open agent", "switch to t3"],
+      "action": "focus_app",
+      "process_names": ["t3 code (beta).exe", "t3 code.exe"]
+    },
+    {
+      "id": "new_tab",
+      "phrases": ["new tab", "open tab", "open new tab"],
+      "action": "hotkey",
+      "keys": ["ctrl", "t"]
+    },
+    {
+      "id": "close_tab",
+      "phrases": ["close tab", "close this tab", "kill tab"],
+      "action": "hotkey",
+      "keys": ["ctrl", "w"]
+    },
+    {
+      "id": "reopen_tab",
+      "phrases": ["reopen tab", "undo close tab", "restore tab"],
+      "action": "hotkey",
+      "keys": ["ctrl", "shift", "t"]
+    },
+    {
+      "id": "next_tab",
+      "phrases": ["next tab", "right tab"],
+      "action": "hotkey",
+      "keys": ["ctrl", "tab"]
+    },
+    {
+      "id": "prev_tab",
+      "phrases": ["previous tab", "last tab", "left tab"],
+      "action": "hotkey",
+      "keys": ["ctrl", "shift", "tab"]
+    },
+    {
+      "id": "refresh",
+      "phrases": ["refresh", "reload", "refresh page", "reload page"],
+      "action": "hotkey",
+      "keys": ["ctrl", "r"]
+    },
+    {
+      "id": "back",
+      "phrases": ["back", "go back", "previous page"],
+      "action": "hotkey",
+      "keys": ["alt", "left"]
+    },
+    {
+      "id": "forward_page",
+      "phrases": ["next page", "go forward"],
+      "action": "hotkey",
+      "keys": ["alt", "right"]
+    },
+    {
+      "id": "address_bar",
+      "phrases": ["address bar", "url bar", "go to url"],
+      "action": "hotkey",
+      "keys": ["ctrl", "l"]
+    },
+    {
+      "id": "scroll_down",
+      "phrases": ["scroll down", "page down", "down page"],
+      "action": "key",
+      "key": "pgdn"
+    },
+    {
+      "id": "scroll_up",
+      "phrases": ["scroll up", "page up", "up page"],
+      "action": "key",
+      "key": "pgup"
+    },
+    {
+      "id": "screenshot",
+      "phrases": ["screenshot", "screen shot", "take screenshot", "take a screenshot", "snip"],
+      "action": "hotkey",
+      "keys": ["win", "shift", "s"]
+    },
+    {
+      "id": "minimize",
+      "phrases": ["minimize", "minimize window", "hide window"],
+      "action": "hotkey",
+      "keys": ["win", "down"]
+    },
+    {
+      "id": "maximize",
+      "phrases": ["maximize", "maximize window"],
+      "action": "hotkey",
+      "keys": ["win", "up"]
+    },
+    {
+      "id": "switch_app",
+      "phrases": ["switch app", "next window", "switch window", "alt tab"],
+      "action": "hotkey",
+      "keys": ["alt", "tab"]
+    },
+    {
+      "id": "escape",
+      "phrases": ["escape", "exit", "press escape", "close popup", "dismiss"],
+      "action": "key",
+      "key": "esc"
+    },
+    {
+      "id": "cancel",
+      "phrases": ["cancel", "never mind", "nevermind", "nothing", "stop listening", "forget it"],
+      "action": "cancel"
+    }
+  ]
+}

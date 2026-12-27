@@ -52,3 +52,9 @@ Run `uninstall.bat` to stop the background process and remove the startup shortc
 | `AutoCopyOnSelect` | `1` | Enable/Disable auto-copying when dragging mouse over text |
 | `DoubleClickToCopy` | `1` | Enable/Disable auto-copying on word double-click |
 | `ShowTooltips` | `1` | Enable/Disable unobtrusive `📋 Copied!` / `📋 Pasted!` tooltips |
+
+---
+
+## Xiaomi RC Companion (`xiaomi-rc/`)
+
+`MiddleClickCopyPaste.ahk` also hosts the **Xiaomi RC Bluetooth remote mapper & local voice engine** (`#Include "xiaomi-rc\XiaomiRC_Hotkeys.ahk"`). See [xiaomi-rc/README.md](xiaomi-rc/README.md) for full documentation, button mappings, voice/Google app search behavior, configuration options, and measured performance benchmarks.
