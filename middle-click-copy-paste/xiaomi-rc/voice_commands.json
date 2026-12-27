@@ -5,7 +5,7 @@
     "sample_rate": 16000,
     "mic_device": null,
     "hold_threshold_sec": 0.30,
-    "silence_stop_sec": 0.85,
+    "silence_stop_sec": 0.6,
     "max_record_sec": 4.5,
     "max_hold_record_sec": 15.0,
     "min_speech_sec": 0.20,
@@ -15,7 +15,7 @@
     "sound_feedback": false,
     "hibernate_mic": true,
     "auto_unload": {
-      "enabled": true,
+      "enabled": false,
       "poll_sec": 5.0,
       "unload_ram_percent": 80,
       "reload_ram_percent": 72,

@@ -82,7 +82,7 @@ namespace HotCornersDaemon
         // File Explorer 2-Finger Swipe Navigation Constants
         private const int EXPLORER_HWHEEL_THRESHOLD = 36;   // Sub-120 touchpad/tilt-wheel accumulation threshold
         private const long EXPLORER_SWIPE_RESET_MS = 350;   // Reset partial wheel delta accumulation after pause
-        private const long EXPLORER_NAV_COOLDOWN_MS = 420;  // Minimum cooldown between Explorer Back/Forward steps
+        private const long EXPLORER_NAV_COOLDOWN_MS = 250;  // Minimum cooldown between Explorer Back/Forward steps
         private const long TOUCH_SESSION_TIMEOUT_MS = 140;  // Max gap between WM_INPUT packets before contact reset
 
         // ============================================================
@@ -605,6 +605,30 @@ namespace HotCornersDaemon
         // ============================================================
         // 3. DAEMON STATE
         // ============================================================
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern uint RegisterWindowMessage(string lpString);
+
+        private static readonly uint WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
+
+        // Task View lives in explorer.exe, so only listen to that process for show/hide/cloak events.
+        private static void HookTaskViewEvents()
+        {
+            if (_showHideHook != IntPtr.Zero) UnhookWinEvent(_showHideHook);
+            if (_cloakHook != IntPtr.Zero) UnhookWinEvent(_cloakHook);
+
+            uint pid = 0; // 0 = all processes (fallback if the taskbar is not found)
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero) GetWindowThreadProcessId(tray, out pid);
+
+            _showHideHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE,
+                IntPtr.Zero, _winEventDelegate, pid, 0, WINEVENT_OUTOFCONTEXT);
+            _cloakHook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
+                IntPtr.Zero, _winEventDelegate, pid, 0, WINEVENT_OUTOFCONTEXT);
+        }
+
         private static readonly int INPUT_SIZE = Marshal.SizeOf(typeof(INPUT));
         private static readonly uint RAWINPUTHEADER_SIZE = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
         private static readonly uint RAWINPUTDEVICE_SIZE = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE));
@@ -786,17 +810,13 @@ namespace HotCornersDaemon
                     IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
                 _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
                     IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
-                _showHideHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE,
-                    IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
-                _cloakHook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
-                    IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
+                HookTaskViewEvents();
 
                 RefreshWindowStateCaches();
                 InitializeTrayIcon();
 
                 SystemEventListenerWindow listener = new SystemEventListenerWindow();
                 IntPtr ensureHandle = listener.Handle;
-                TrimIdleWorkingSet();
 
                 Application.ApplicationExit += OnApplicationExit;
                 Application.Run(listener);
@@ -1478,7 +1498,6 @@ namespace HotCornersDaemon
                 _animStopwatch.Reset();
                 _animStopwatch.Start();
 
-                SetHighResTimer(true);
                 ShowWindow(_form.Handle, SW_SHOWNOACTIVATE);
                 _timer.Stop();
                 _timer.Start();
@@ -2696,6 +2715,11 @@ namespace HotCornersDaemon
                 if (m.Msg == WM_INPUT)
                 {
                     ProcessRawTouchpadInput(m.LParam);
+                }
+                else if (m.Msg == (int)WM_TASKBARCREATED)
+                {
+                    HookTaskViewEvents();
+                    RefreshWindowStateCaches();
                 }
                 else if (m.Msg == WM_INPUTLANGCHANGE)
                 {

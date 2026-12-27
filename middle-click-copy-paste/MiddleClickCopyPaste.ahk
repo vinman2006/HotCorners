@@ -73,13 +73,6 @@ IsOverTextBox() {
     } catch {
         ; Ignore any COM/Win32 errors during rapid movement
     }
-    
-    ; Check 4: If an active text caret exists at or near the mouse
-    try {
-        if CaretGetPos(&cx, &cy)
-            return true
-    } catch {
-    }
 
     return false
 }
@@ -174,7 +167,10 @@ $MButton::
 ~LButton Up::
 {
     global g_downX, g_downY, g_isDragging, g_wasIBeamDown, cfg_DoubleClickToCopy
-    
+    static lastUp := 0
+    sinceLast := A_TickCount - lastUp
+    lastUp := A_TickCount
+
     if (!IsAutoCopyActive() || !g_isDragging) {
         g_isDragging := false
         return
@@ -194,7 +190,7 @@ $MButton::
     }
 
     ; 2. Double-Click Selection: If user double-clicked word on text area
-    if (cfg_DoubleClickToCopy && A_PriorHotkey = "~LButton Up" && A_TimeSincePriorHotkey < 380 && A_Cursor = "IBeam") {
+    if (cfg_DoubleClickToCopy && sinceLast >= 0 && sinceLast < 380 && distX <= 6 && distY <= 6 && A_Cursor = "IBeam") {
         Sleep 25
         Send "^c"
         ShowFeedback("📋 Copied Word!")

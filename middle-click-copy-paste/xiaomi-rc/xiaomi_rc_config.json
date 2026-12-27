@@ -112,7 +112,7 @@
       "name": "Assistant (text box: Wispr / 2x tap Esc, outside: local voice command)",
       "action": "assistant_smart",
       "hold_threshold_sec": 0.30,
-      "double_tap_window_sec": 0.45,
+      "double_tap_window_sec": 0.30,
       "double_tap_keys": ["esc"],
       "hold_keys": ["ctrl", "win"],
       "tap_keys": ["ctrl", "win", "space"],

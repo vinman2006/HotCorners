@@ -51,7 +51,7 @@ XiaomiRC_StartMapper(*) {
     if !FileExist(XiaomiRC_Script)
         return
     py := XiaomiRC_FindPythonW()
-    cmd := '"' py '" "' XiaomiRC_Script '" --config "' XiaomiRC_Config '"'
+    cmd := '"' py '" "' XiaomiRC_Script '" --poll-sec 0.5 --config "' XiaomiRC_Config '"'
     Run(cmd, XiaomiRC_Dir, "Hide", &pid)
     XiaomiRC_PID := pid
 }

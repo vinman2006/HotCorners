@@ -17,7 +17,7 @@ Write-Host "==========================================================" -Foregro
 Write-Host ""
 
 $sourceDir = $PSScriptRoot
-$targetDir = Join-Path $env:APPDATA "WindowsHotCorners"
+$targetDir = "E:\Windows Configurations"
 
 # 1. Create target directory
 if (-not (Test-Path $targetDir)) {
@@ -48,12 +48,17 @@ $sourceExe = Join-Path $sourceDir "HotCorners.exe"
 $sourceCS = Join-Path $sourceDir "HotCorners.cs"
 $sourceIco = Join-Path $sourceDir "HotCorners.ico"
 $targetIco = Join-Path $targetDir "HotCorners.ico"
+$sourceCfg = Join-Path $sourceDir "HotCorners.exe.config"
+$targetCfg = Join-Path $targetDir "HotCorners.exe.config"
 
 if (Test-Path $sourceCS) {
     Copy-Item $sourceCS $targetCS -Force
 }
 if (Test-Path $sourceIco) {
     Copy-Item $sourceIco $targetIco -Force
+}
+if (Test-Path $sourceCfg) {
+    Copy-Item $sourceCfg $targetCfg -Force
 }
 
 if (Test-Path $sourceCS) {
