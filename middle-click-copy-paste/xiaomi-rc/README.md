@@ -63,7 +63,7 @@ Hosted automatically by [XiaomiRC_Hotkeys.ahk](XiaomiRC_Hotkeys.ahk) inside `Mid
 
 ### 4. Local Voice Command Engine (`voice_command.py` & `voice_commands.json`)
 - **Text-box detection (`is_in_text_box`):** Fast Win32 terminal / `GetGUIThreadInfo` class checks first, then Windows UI Automation (`EditControl`, editable `ComboBoxControl`, editable `DocumentControl`) for browser/Electron/TipTap editors.
-- **Offline STT & command routing:** `sherpa-onnx` Moonshine Tiny INT8 (`num_threads: 4`), `186` phrases across fullscreen, playback, mute, volume (`±10%` and regex `volume up/down by N`), seek, speed, captions, theater mode, focus text/search box, T3 Code new thread, app/tab switching, scrolling, screenshot, and cancel.
+- **Offline STT & command routing:** `sherpa-onnx` Moonshine Tiny INT8 (`num_threads: 1`), `186` phrases across fullscreen, playback, mute, volume (`±10%` and regex `volume up/down by N`), seek, speed, captions, theater mode, focus text/search box, T3 Code new thread, app/tab switching, scrolling, screenshot, and cancel.
 - **Resource & privacy optimizations:**
   - `hibernate_mic: true` keeps the Windows microphone closed when idle and releases it immediately upon stopping so the taskbar mic indicator turns off right away.
   - `auto_unload` monitors RAM % and visible user app count (ignoring cloaked/background apps) to unload the ONNX model under heavy load and reload automatically once load settles — plus instant on-demand wake if triggered while unloaded.
@@ -80,7 +80,8 @@ Hosted automatically by [XiaomiRC_Hotkeys.ahk](XiaomiRC_Hotkeys.ahk) inside `Mid
 - Fixed hold-recording cutoff by passing `is_holding` into `voice_engine.poll()`, allowing up to `max_hold_record_sec: 15.0` while holding.
 
 ### 6. Performance Optimizations & Bug Fixes
-- **Single-thread BLAS before `numpy` import:** Set `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1` at module entry in both [xiaomi_rc_mapper.py](xiaomi_rc_mapper.py) and [voice_command.py](voice_command.py) — eliminates OpenBLAS's ~355 MB commit reservations and idle thread pool while leaving ONNX Runtime at `num_threads: 4`.
+- **Single-thread BLAS before `numpy` import:** Set `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1` at module entry in both [xiaomi_rc_mapper.py](xiaomi_rc_mapper.py) and [voice_command.py](voice_command.py) — eliminates OpenBLAS's ~355 MB commit reservations and idle thread pool.
+- **Single-thread ONNX Runtime (`num_threads: 1`):** Moonshine Tiny decode is faster and dramatically leaner on 1 thread than 4 (eliminating thread-pool sync overhead: `31.7 ms` wall / `31.2 ms` CPU vs. `97.1 ms` / `704.7 ms` CPU on a `1.5 s` clip).
 - **Cached Core Audio COM endpoint (`_VOL_TLS`):** Per-thread cached `IAudioEndpointVolume` with automatic re-acquisition on output device change (no per-press `CoCreateInstance`/`Activate`).
 - **Batched `SendInput` + scan-code cache:** `_SCAN_CACHE` and `_INPUT_SIZE` precomputed; `send_key_tap` sends down+up in 1 syscall; `send_hotkey`, `send_keys_down`, and `send_keys_up` batch arrays.
 - **Adaptive HID event loop:** `WaitForSingleObject` sleeps up to `250ms` when idle (still waking in `<1ms` on HID input) and switches to tight deadline-based waits when timers, repeats, or voice recording are active.
@@ -95,6 +96,7 @@ Hosted automatically by [XiaomiRC_Hotkeys.ahk](XiaomiRC_Hotkeys.ahk) inside `Mid
 | **Threads** (`pythonw.exe`) | `28` (initial) / `22` | **`11`** | **-50% to -61%** |
 | **`adjust_master_volume`** | `3.82 ms` | **`0.11 ms`** | **35× faster** |
 | **`get_system_load`** (every 5s) | `1.69 ms` | **`0.16 ms`** | **10.5× faster** |
+| **`1.5 s` voice decode** (`num_threads` `4` → `1`) | `97.1 ms` / `704.7 ms` CPU | **`31.7 ms` / `31.2 ms` CPU** | **3.1× faster / 22.6× less CPU** |
 | **Moonshine model load** | `1484 ms` | **`1196 ms`** | **-19%** |
 
 ---
@@ -132,6 +134,7 @@ shutdown /a
 
 | Key | Default | Description |
 | :--- | :---: | :--- |
+| `num_threads` | `1` | ONNX Runtime CPU threads for Moonshine Tiny (fastest & lowest CPU) |
 | `hibernate_mic` | `true` | Keep microphone closed when idle |
 | `auto_unload.enabled` | `true` | Unload STT model under heavy RAM/app load (`>=80%` RAM or `>=5` apps) |
 | `max_record_sec` | `4.5` | Tap-mode max recording duration (seconds) |
