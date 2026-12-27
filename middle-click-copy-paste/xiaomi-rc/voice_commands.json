@@ -28,7 +28,7 @@
     },
     "brave_path": "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
     "google_search_fallback": true,
-    "google_app_path": "C:\\Users\\VI\\AppData\\Local\\Google\\Google\\latest\\google.exe",
+    "google_app_path": "%LOCALAPPDATA%\\Google\\Google\\latest\\google.exe",
     "google_app_hotkey": "f8",
     "google_search_submit": true,
     "google_search_on_tap_questions": true

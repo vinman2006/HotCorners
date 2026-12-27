@@ -1194,16 +1194,12 @@ class VoiceCommandEngine:
         self.brave_path = str(st.get("brave_path", ""))
         self.mic_device = st.get("mic_device", None)
         self.google_search_fallback = bool(st.get("google_search_fallback", True))
-        self.google_app_path = str(
-            st.get(
-                "google_app_path",
-                os.path.join(
-                    os.environ.get("LOCALAPPDATA", ""),
-                    "Google",
-                    "Google",
-                    "latest",
-                    "google.exe",
-                ),
+        self.google_app_path = os.path.expandvars(
+            str(
+                st.get(
+                    "google_app_path",
+                    r"%LOCALAPPDATA%\Google\Google\latest\google.exe",
+                )
             )
         )
         self.google_app_hotkey = str(st.get("google_app_hotkey", "f8"))
@@ -1296,7 +1292,9 @@ class VoiceCommandEngine:
                 self.google_search_fallback = bool(
                     st.get("google_search_fallback", self.google_search_fallback)
                 )
-                self.google_app_path = str(st.get("google_app_path", self.google_app_path))
+                self.google_app_path = os.path.expandvars(
+                    str(st.get("google_app_path", self.google_app_path))
+                )
                 self.google_app_hotkey = str(st.get("google_app_hotkey", self.google_app_hotkey))
                 self.google_search_submit = bool(
                     st.get("google_search_submit", self.google_search_submit)

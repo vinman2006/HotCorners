@@ -74,7 +74,7 @@ Hosted automatically by [XiaomiRC_Hotkeys.ahk](XiaomiRC_Hotkeys.ahk) inside `Mid
 - Exact shortcuts (including polite prefixes like `"can you pause"`) and `"cancel"` still take priority.
 - **Hold fallback:** Holding the Assistant button outside a text box and saying any other non-shortcut (or `>= 6` words) also routes to the Google app, while non-question accidental tap noise stays safely ignored.
 - **`_google_app_search()`:**
-  1. Checks `FindWindowW("WGAWebviewWindowClass_Main", None)`. If not running, starts `C:\Users\VI\AppData\Local\Google\Google\latest\google.exe --start_hidden` and waits for initialization.
+  1. Checks `FindWindowW("WGAWebviewWindowClass_Main", None)`. If not running, starts `%LOCALAPPDATA%\Google\Google\latest\google.exe --start_hidden` and waits for initialization.
   2. Presses `F8` and waits until `google.exe` / `WGAWebviewWindowClass_Main` holds foreground focus (so it never pastes into the wrong app).
   3. Saves existing clipboard text → writes punctuated `raw_text` via Win32 `CF_UNICODETEXT` (zero extra dependencies) → sends `Ctrl+A`, `Ctrl+V`, `Enter` → restores the previous clipboard text after `450ms` if unchanged.
 - Fixed hold-recording cutoff by passing `is_holding` into `voice_engine.poll()`, allowing up to `max_hold_record_sec: 15.0` while holding.

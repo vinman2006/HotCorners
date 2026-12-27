@@ -9,6 +9,10 @@ HotCorners.log
 .vs/
 bin/
 obj/
-
+__pycache__/
+*.pyc
+middle-click-copy-paste/exe_out.txt
+middle-click-copy-paste/test_err.ahk
+middle-click-copy-paste/MiddleClickCopyPaste.exe
 
 TouchpadDiagnostic.exe

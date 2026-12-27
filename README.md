@@ -176,6 +176,40 @@ private const long TRIGGER_COOLDOWN_MS = 400;// Debounce cooldown between trigge
 
 ---
 
+## 🧰 Companion Productivity Suites
+
+This repository also includes two integrated companion tools under [`middle-click-copy-paste/`](middle-click-copy-paste/):
+
+| Suite | Path | Highlights |
+| :--- | :--- | :--- |
+| **Linux-Style Middle-Click Copy-Paste** | [`middle-click-copy-paste/`](middle-click-copy-paste/README.md) | AutoHotkey v2 primary-selection copy/paste on Windows 11/10 (I-Beam & terminal aware, drag-to-copy, double-click word copy, native tab/link scrolling preserved). |
+| **Xiaomi RC Mapper & Local Voice Engine** | [`middle-click-copy-paste/xiaomi-rc/`](middle-click-copy-paste/xiaomi-rc/README.md) | Raw Win32 HID mapper for the Xiaomi RC (`VID 0x2717 / PID 0x32B9`) hosted in the AHK tray: context-aware Center (`k`/`Space`/`Enter`), Netflix & Prime Video (`Shift+<`/`>` in video, `Ctrl+Win+Left/Right` desktop switching elsewhere), Power single-Sleep / double-Shutdown (S0 Modern Standby safe), cached Core Audio `±1%` volume, offline `sherpa-onnx` Moonshine Tiny INT8 voice commands (`186` phrases, hibernating mic, auto-unload), and prefix-free Google app (`F8`) search. |
+
+### Repository Structure
+
+```text
+HotCorners/
+├── HotCorners.cs / .exe         # Native Win32 Hot Corners, Task View scroll & touchpad swipe engine
+├── TouchpadDiagnostic.cs        # Precision touchpad raw HID diagnostic utility
+├── VirtualDesktop.exe           # COM virtual desktop CLI helper
+├── install.bat / install.ps1    # 1-click installer & startup registration
+├── RESEARCH.md                  # Empirical Win11 24H2 reverse-engineering & test notes
+└── middle-click-copy-paste/
+    ├── MiddleClickCopyPaste.ahk # AHK v2 host (Linux middle-click copy/paste + Xiaomi RC tray)
+    ├── config.ini               # Middle-click suite toggles
+    ├── README.md                # Middle-click copy-paste documentation
+    └── xiaomi-rc/
+        ├── xiaomi_rc_mapper.py  # Raw HID mapper, batched SendInput, cached Core Audio, Power & context routing
+        ├── xiaomi_rc_config.json# 14 Xiaomi RC button mappings & suppression settings
+        ├── voice_command.py     # Offline Moonshine STT, UIA focus detector, PillToast & Google app (F8) search
+        ├── voice_commands.json  # 186 voice command phrases, VAD, auto-unload & Google search settings
+        ├── XiaomiRC_Hotkeys.ahk # Tray integration & 5s keep-alive host
+        ├── start_xiaomi_rc.bat  # Standalone launcher
+        └── README.md            # Full Xiaomi RC docs & measured performance benchmarks
+```
+
+---
+
 ## 🗑️ Uninstallation
 
 Double-click **`uninstall.bat`**.
