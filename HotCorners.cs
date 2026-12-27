@@ -23,7 +23,7 @@
  *   6. Bottom corners & bottom edge remain 100% untouched stock Windows native behavior.
  *
  * Compilation (.NET Framework 4.8 Built-in Compiler):
- *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /win32icon:HotCorners.ico /out:HotCorners.exe HotCorners.cs
+ *   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /platform:x64 /optimize+ /debug- /win32icon:HotCorners.ico /out:HotCorners.exe HotCorners.cs
  */
 
 using System;
@@ -42,7 +42,7 @@ namespace HotCornersDaemon
 {
     public enum CornerAction
     {
-        TaskView = 0,       // Native 'Task View' (Win + Tab via Shell.Application.WindowSwitcher) [DEFAULT]
+        TaskView = 0,       // Native 'Task View' (Win + Tab via pre-built SendInput) [DEFAULT]
         WindowSwitcher = 1  // Native Alt+Tab 'Task Switching' popup (Ctrl + Alt + Tab)
     }
 
@@ -101,8 +101,10 @@ namespace HotCornersDaemon
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int WM_MOUSEHWHEEL = 0x020E;
         private const int WM_APPCOMMAND = 0x0319;
+        private const int WM_INPUTLANGCHANGE = 0x0051;
         private const int WM_DISPLAYCHANGE = 0x007E;
         private const int WM_SETTINGCHANGE = 0x001A;
+        private const int WM_DPICHANGED = 0x02E0;
 
         private const int APPCOMMAND_BROWSER_BACKWARD = 1;
         private const int APPCOMMAND_BROWSER_FORWARD = 2;
@@ -143,7 +145,19 @@ namespace HotCornersDaemon
 
         private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
         private const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+        private const uint EVENT_OBJECT_SHOW = 0x8002;
+        private const uint EVENT_OBJECT_HIDE = 0x8003;
+        private const uint EVENT_OBJECT_CLOAKED = 0x8017;
+        private const uint EVENT_OBJECT_UNCLOAKED = 0x8018;
         private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+        private const int ProcessPowerThrottling = 4;
+        private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
+        private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+        private const uint PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4;
+
+        private const uint BI_RGB = 0;
+        private const uint DIB_RGB_COLORS = 0;
 
         private const int SW_HIDE = 0;
         private const int SW_SHOWNOACTIVATE = 4;
@@ -215,6 +229,37 @@ namespace HotCornersDaemon
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_POWER_THROTTLING_STATE
+        {
+            public uint Version;
+            public uint ControlMask;
+            public uint StateMask;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -404,6 +449,27 @@ namespace HotCornersDaemon
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessInformation(
+            IntPtr hProcess, int ProcessInformationClass,
+            ref PROCESS_POWER_THROTTLING_STATE ProcessInformation, int ProcessInformationSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(
+            IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint uPeriod);
+
         [DllImport("user32.dll")]
         private static extern int GetSystemMetrics(int nIndex);
 
@@ -495,6 +561,10 @@ namespace HotCornersDaemon
         [DllImport("gdi32.dll")]
         private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
 
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern IntPtr CreateDIBSection(
+            IntPtr hdc, [In] ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
         [DllImport("gdi32.dll")]
         private static extern bool DeleteObject(IntPtr hObject);
 
@@ -519,6 +589,9 @@ namespace HotCornersDaemon
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
         [DllImport("shell32.dll")]
         private static extern int SHQueryUserNotificationState(out int pquns);
 
@@ -532,6 +605,14 @@ namespace HotCornersDaemon
         // ============================================================
         // 3. DAEMON STATE
         // ============================================================
+        private static readonly int INPUT_SIZE = Marshal.SizeOf(typeof(INPUT));
+        private static readonly uint RAWINPUTHEADER_SIZE = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+        private static readonly uint RAWINPUTDEVICE_SIZE = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE));
+        private static readonly int WINDOWPLACEMENT_SIZE = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+
+        private static readonly StringBuilder _classBuf = new StringBuilder(64);
+        private static readonly StringBuilder _titleBuf = new StringBuilder(64);
+
         private static IntPtr _mouseHookHandle = IntPtr.Zero;
         private static LowLevelHookProc _mouseHookDelegate;
 
@@ -540,7 +621,14 @@ namespace HotCornersDaemon
 
         private static IntPtr _minimizeHook = IntPtr.Zero;
         private static IntPtr _foregroundHook = IntPtr.Zero;
+        private static IntPtr _showHideHook = IntPtr.Zero;
+        private static IntPtr _cloakHook = IntPtr.Zero;
         private static WinEventDelegate _winEventDelegate;
+
+        private static IntPtr _taskViewHwnd = IntPtr.Zero;
+        private static bool _isTaskViewOpen = false;
+        private static IntPtr _foregroundRoot = IntPtr.Zero;
+        private static bool _foregroundIsExplorer = false;
 
         private static int _screenW;
         private static int _screenH;
@@ -565,6 +653,28 @@ namespace HotCornersDaemon
 
         private static readonly Stopwatch _Clock = Stopwatch.StartNew();
 
+        // Pre-built static INPUT[] sequences & cached delegates (zero per-trigger allocations)
+        private static INPUT[] _inpAltTab;
+        private static INPUT[] _inpDesktopLeft;
+        private static INPUT[] _inpDesktopRight;
+        private static INPUT[] _inpTaskView;
+        private static INPUT[] _inpWindowSwitcher;
+        private static INPUT[] _inpVolLeftDown;
+        private static INPUT[] _inpVolLeftUp;
+        private static INPUT[] _inpVolRightDown;
+        private static INPUT[] _inpVolRightUp;
+        private static INPUT[] _inpReleaseModifiers;
+
+        private static readonly Action _actionAltTab = TriggerQuickAltTabAsync;
+        private static readonly Action _actionDesktopLeft = TriggerDesktopLeftAsync;
+        private static readonly Action _actionDesktopRight = TriggerDesktopRightAsync;
+
+        private static readonly WaitCallback _wcAltTab = SendAltTabWork;
+        private static readonly WaitCallback _wcDesktopLeft = SendDesktopLeftWork;
+        private static readonly WaitCallback _wcDesktopRight = SendDesktopRightWork;
+        private static readonly WaitCallback _wcTaskView = SendTaskViewWork;
+        private static readonly WaitCallback _wcWindowSwitcher = SendWindowSwitcherWork;
+
         private static NotifyIcon _TrayIcon;
         private static IntPtr _customTrayIconHandle = IntPtr.Zero;
         private static MenuItem _menuTopLeftEnabled;
@@ -587,6 +697,7 @@ namespace HotCornersDaemon
             public IntPtr PreparsedData;
             public ushort[] LinkCollections;
             public bool HasButtonCaps;
+            public bool HasContactCount;
             public int SwipeThresholdX;
             public int SwipeResetReverseX;
         }
@@ -610,6 +721,8 @@ namespace HotCornersDaemon
 
         private const int MAX_TRACKED_FINGERS = 6;
         private static readonly TrackedFinger[] _fingers = new TrackedFinger[MAX_TRACKED_FINGERS];
+        private static int _activeFingerCount = 0;
+        private static IntPtr _sessionExplorerHwnd = IntPtr.Zero;
         private static bool _twoFingerLocked = false;
         private static bool _gestureDisqualified = false;
         private static bool _gestureFiredInSession = false;
@@ -623,12 +736,14 @@ namespace HotCornersDaemon
         {
             EnablePhysicalDpiAwareness();
             UpdateScreenMetrics();
+            RebuildStaticInputs();
             LoadPreferences();
 
             if (args != null && args.Length > 0 &&
                 (string.Equals(args[0], "--verify", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(args[0], "/verify", StringComparison.OrdinalIgnoreCase)))
             {
+                RefreshWindowStateCaches();
                 RunVerificationDiagnostics();
                 return;
             }
@@ -644,8 +759,9 @@ namespace HotCornersDaemon
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
+                Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal;
                 Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                DisableProcessPowerThrottling();
 
                 // Ensure any previously trapped modifier keys & minimized Task Switching window are healed on startup
                 ReleaseStuckModifiers();
@@ -664,17 +780,26 @@ namespace HotCornersDaemon
                 // Install Keyboard Hook if any keyboard shortcut toggle is active
                 SyncKeyboardHook();
 
-                // Install Zero-CPU WinEvent guard for Windows 11 'Task Switching' SW_SHOWMINIMIZED bug
+                // Install Zero-CPU WinEvent guards (Task Switching guard + cached Task View / Explorer foreground state)
                 _winEventDelegate = OnWinEvent;
                 _minimizeHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART,
                     IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
                 _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
                     IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
+                _showHideHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE,
+                    IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
+                _cloakHook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
+                    IntPtr.Zero, _winEventDelegate, 0, 0, WINEVENT_OUTOFCONTEXT);
 
+                RefreshWindowStateCaches();
                 InitializeTrayIcon();
 
+                SystemEventListenerWindow listener = new SystemEventListenerWindow();
+                IntPtr ensureHandle = listener.Handle;
+                TrimIdleWorkingSet();
+
                 Application.ApplicationExit += OnApplicationExit;
-                Application.Run(new SystemEventListenerWindow());
+                Application.Run(listener);
             }
         }
 
@@ -690,6 +815,34 @@ namespace HotCornersDaemon
             catch
             {
                 SetProcessDPIAware();
+            }
+        }
+
+        private static void DisableProcessPowerThrottling()
+        {
+            try
+            {
+                PROCESS_POWER_THROTTLING_STATE state = new PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                    StateMask = 0
+                };
+                SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, ref state, Marshal.SizeOf(typeof(PROCESS_POWER_THROTTLING_STATE)));
+            }
+            catch
+            {
+            }
+        }
+
+        private static void TrimIdleWorkingSet()
+        {
+            try
+            {
+                SetProcessWorkingSetSize(GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
+            }
+            catch
+            {
             }
         }
 
@@ -773,35 +926,135 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 6. SELF-HEALING 'TASK SWITCHING' (ALT+TAB) OVERLAY GUARD
+        // 6. SELF-HEALING 'TASK SWITCHING' GUARD & CACHED WINDOW STATE
         // ============================================================
+        private static bool SbEquals(StringBuilder sb, string expected)
+        {
+            int len = expected.Length;
+            if (sb.Length != len) return false;
+            for (int i = 0; i < len; i++)
+            {
+                if (sb[i] != expected[i]) return false;
+            }
+            return true;
+        }
+
+        private static bool IsWindowCloaked(IntPtr hwnd)
+        {
+            int cloaked = 0;
+            return DwmGetWindowAttribute(hwnd, DWMWA_CLOAK, out cloaked, sizeof(int)) == 0 && cloaked != 0;
+        }
+
+        private static void RefreshWindowStateCaches()
+        {
+            IntPtr hTV = FindWindow("XamlExplorerHostIslandWindow", "Task View");
+            _taskViewHwnd = hTV;
+            _isTaskViewOpen = (hTV != IntPtr.Zero && IsWindowVisible(hTV) && !IsWindowCloaked(hTV));
+
+            UpdateForegroundCache(GetForegroundWindow());
+        }
+
+        private static void UpdateForegroundCache(IntPtr fg)
+        {
+            if (fg == IntPtr.Zero)
+            {
+                _foregroundRoot = IntPtr.Zero;
+                _foregroundIsExplorer = false;
+                return;
+            }
+
+            IntPtr fgRoot = GetAncestor(fg, GA_ROOT);
+            if (fgRoot == IntPtr.Zero) fgRoot = fg;
+            _foregroundRoot = fgRoot;
+            _foregroundIsExplorer = IsExplorerCabinetWindow(fgRoot) ||
+                FindWindowEx(fgRoot, IntPtr.Zero, "ShellTabWindowClass", null) != IntPtr.Zero;
+        }
+
+        private static void RefreshTaskViewState()
+        {
+            if (_taskViewHwnd != IntPtr.Zero)
+            {
+                _isTaskViewOpen = IsWindowVisible(_taskViewHwnd) && !IsWindowCloaked(_taskViewHwnd);
+            }
+            else
+            {
+                _isTaskViewOpen = false;
+            }
+        }
+
         private static void OnWinEvent(
             IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
         {
-            if (hwnd == IntPtr.Zero || idObject != 0)
+            if (hwnd == IntPtr.Zero || idObject != 0 || idChild != 0)
             {
                 return;
             }
 
-            if (IsIslandWindowWithTitle(hwnd, "Task Switching") && IsIconic(hwnd))
+            if (eventType == EVENT_SYSTEM_FOREGROUND)
             {
-                bool keepVisibleIfActivating = (eventType == EVENT_SYSTEM_FOREGROUND);
-                RepairTaskSwitchingHwnd(hwnd, keepVisibleIfActivating);
+                if (IsIslandWindowWithTitle(hwnd, "Task Switching") && IsIconic(hwnd))
+                {
+                    RepairTaskSwitchingHwnd(hwnd, true);
+                }
+
+                UpdateForegroundCache(hwnd);
+
+                if (IsIslandWindowWithTitle(hwnd, "Task View"))
+                {
+                    _taskViewHwnd = hwnd;
+                    _isTaskViewOpen = true;
+                }
+                else if (_isTaskViewOpen)
+                {
+                    RefreshTaskViewState();
+                }
+                return;
+            }
+
+            if (eventType == EVENT_SYSTEM_MINIMIZESTART)
+            {
+                if (IsIslandWindowWithTitle(hwnd, "Task Switching") && IsIconic(hwnd))
+                {
+                    RepairTaskSwitchingHwnd(hwnd, false);
+                }
+                return;
+            }
+
+            if (eventType == EVENT_OBJECT_HIDE || eventType == EVENT_OBJECT_CLOAKED)
+            {
+                if (hwnd == _taskViewHwnd)
+                {
+                    _isTaskViewOpen = false;
+                }
+                return;
+            }
+
+            if (eventType == EVENT_OBJECT_SHOW || eventType == EVENT_OBJECT_UNCLOAKED)
+            {
+                if (hwnd == _taskViewHwnd)
+                {
+                    _isTaskViewOpen = IsWindowVisible(hwnd) && !IsWindowCloaked(hwnd);
+                }
+                else if (IsIslandWindowWithTitle(hwnd, "Task View"))
+                {
+                    _taskViewHwnd = hwnd;
+                    _isTaskViewOpen = IsWindowVisible(hwnd) && !IsWindowCloaked(hwnd);
+                }
             }
         }
 
         private static bool IsIslandWindowWithTitle(IntPtr hwnd, string expectedTitle)
         {
-            StringBuilder cls = new StringBuilder(64);
-            if (GetClassName(hwnd, cls, cls.Capacity) == 0 ||
-                !string.Equals(cls.ToString(), "XamlExplorerHostIslandWindow", StringComparison.Ordinal))
+            _classBuf.Clear();
+            if (GetClassName(hwnd, _classBuf, _classBuf.Capacity) != 28 ||
+                !SbEquals(_classBuf, "XamlExplorerHostIslandWindow"))
             {
                 return false;
             }
 
-            StringBuilder title = new StringBuilder(64);
-            GetWindowText(hwnd, title, title.Capacity);
-            return string.Equals(title.ToString(), expectedTitle, StringComparison.Ordinal);
+            _titleBuf.Clear();
+            GetWindowText(hwnd, _titleBuf, _titleBuf.Capacity);
+            return SbEquals(_titleBuf, expectedTitle);
         }
 
         internal static void RepairTaskSwitchingIfMinimized(bool keepVisible)
@@ -834,18 +1087,6 @@ namespace HotCornersDaemon
             }
         }
 
-        private static bool IsTaskViewOpen()
-        {
-            IntPtr fg = GetForegroundWindow();
-            if (fg != IntPtr.Zero && IsIslandWindowWithTitle(fg, "Task View"))
-            {
-                return true;
-            }
-
-            IntPtr hTV = FindWindow("XamlExplorerHostIslandWindow", "Task View");
-            return hTV != IntPtr.Zero && IsWindowVisible(hTV);
-        }
-
         // ============================================================
         // 7. FILE EXPLORER TARGET RESOLUTION (XAML-ISLAND AWARE) & DISPATCH
         // ============================================================
@@ -853,35 +1094,37 @@ namespace HotCornersDaemon
         {
             if (hwnd == IntPtr.Zero) return false;
 
-            StringBuilder cls = new StringBuilder(64);
-            if (GetClassName(hwnd, cls, cls.Capacity) == 0) return false;
+            _classBuf.Clear();
+            if (GetClassName(hwnd, _classBuf, _classBuf.Capacity) != 13) return false;
 
-            string name = cls.ToString();
-            return string.Equals(name, "CabinetWClass", StringComparison.Ordinal) ||
-                   string.Equals(name, "ExploreWClass", StringComparison.Ordinal);
+            return SbEquals(_classBuf, "CabinetWClass") ||
+                   SbEquals(_classBuf, "ExploreWClass");
         }
 
         private static IntPtr GetExplorerWindowTarget(POINT pt)
         {
-            // Layer 1: Walk GA_ROOT, GA_ROOTOWNER, and explicit GetParent chain from WindowFromPoint(pt).
-            // In Windows 11, hovering over WinUI 3 XAML Islands (DesktopChildSiteBridge / InputSite)
-            // may stop GA_ROOT at the bridge unless we also walk GetParent or check the foreground CabinetWClass.
+            // Fast path: cursor is directly over the cached foreground Explorer root window
+            // (immune to taskbar/popup overlap because GA_ROOT must match _foregroundRoot).
             IntPtr hwndHit = WindowFromPoint(pt);
             if (hwndHit != IntPtr.Zero)
             {
                 IntPtr root = GetAncestor(hwndHit, GA_ROOT);
+                if (_foregroundIsExplorer && root != IntPtr.Zero && root == _foregroundRoot)
+                {
+                    return root;
+                }
+
                 if (IsExplorerCabinetWindow(root)) return root;
 
                 // Never trigger Explorer navigation if cursor is directly over the Taskbar or Task View
                 if (root != IntPtr.Zero)
                 {
-                    StringBuilder rootCls = new StringBuilder(64);
-                    if (GetClassName(root, rootCls, rootCls.Capacity) > 0)
+                    _classBuf.Clear();
+                    if (GetClassName(root, _classBuf, _classBuf.Capacity) > 0)
                     {
-                        string rc = rootCls.ToString();
-                        if (string.Equals(rc, "Shell_TrayWnd", StringComparison.Ordinal) ||
-                            string.Equals(rc, "Shell_SecondaryTrayWnd", StringComparison.Ordinal) ||
-                            string.Equals(rc, "XamlExplorerHostIslandWindow", StringComparison.Ordinal))
+                        if (SbEquals(_classBuf, "Shell_TrayWnd") ||
+                            SbEquals(_classBuf, "Shell_SecondaryTrayWnd") ||
+                            SbEquals(_classBuf, "XamlExplorerHostIslandWindow"))
                         {
                             return IntPtr.Zero;
                         }
@@ -904,23 +1147,15 @@ namespace HotCornersDaemon
                 }
             }
 
-            // Layer 2: Check Foreground Window and verify cursor is inside its bounding rectangle.
-            IntPtr fg = GetForegroundWindow();
-            if (fg != IntPtr.Zero)
+            // Fallback: check cached foreground Explorer bounding rectangle (handles XAML Island hit-test gaps).
+            if (_foregroundIsExplorer && _foregroundRoot != IntPtr.Zero)
             {
-                IntPtr fgRoot = GetAncestor(fg, GA_ROOT);
-                if (fgRoot == IntPtr.Zero) fgRoot = fg;
-
-                if (IsExplorerCabinetWindow(fgRoot) ||
-                    FindWindowEx(fgRoot, IntPtr.Zero, "ShellTabWindowClass", null) != IntPtr.Zero)
+                RECT r;
+                if (GetWindowRect(_foregroundRoot, out r) &&
+                    pt.X >= r.Left && pt.X <= r.Right &&
+                    pt.Y >= r.Top && pt.Y <= r.Bottom)
                 {
-                    RECT r;
-                    if (GetWindowRect(fgRoot, out r) &&
-                        pt.X >= r.Left && pt.X <= r.Right &&
-                        pt.Y >= r.Top && pt.Y <= r.Bottom)
-                    {
-                        return fgRoot;
-                    }
+                    return _foregroundRoot;
                 }
             }
 
@@ -934,18 +1169,7 @@ namespace HotCornersDaemon
 
             _lastExplorerNavTick = nowMs;
             int cmd = goForward ? APPCOMMAND_BROWSER_FORWARD : APPCOMMAND_BROWSER_BACKWARD;
-            IntPtr lParam = (IntPtr)(cmd << 16);
-
-            ThreadPool.QueueUserWorkItem((state) =>
-            {
-                try
-                {
-                    PostMessage(targetHwnd, (uint)WM_APPCOMMAND, targetHwnd, lParam);
-                }
-                catch
-                {
-                }
-            });
+            PostMessage(targetHwnd, (uint)WM_APPCOMMAND, targetHwnd, (IntPtr)(cmd << 16));
 
             // Trigger Chrome-style visual swipe indicator
             if (_enableExplorerSwipeAnim)
@@ -955,7 +1179,7 @@ namespace HotCornersDaemon
         }
 
         // ============================================================
-        // 8. CHROME-STYLE FLOATING VISUAL SWIPE INDICATOR (ANIMATION OVERLAY)
+        // 8. CHROME-STYLE FLOATING VISUAL SWIPE INDICATOR (CACHED DIB OVERLAY)
         // ============================================================
         private sealed class SwipeIndicatorForm : Form
         {
@@ -986,16 +1210,113 @@ namespace HotCornersDaemon
 
         private static class SwipeIndicatorOverlay
         {
+            private sealed class DibSurface : IDisposable
+            {
+                public readonly int Size;
+                public readonly IntPtr MemDC;
+                private IntPtr _hBmp;
+                private IntPtr _oldBmp;
+                public readonly Bitmap Bitmap;
+                public readonly Graphics Graphics;
+
+                public DibSurface(int size)
+                {
+                    Size = size;
+                    MemDC = CreateCompatibleDC(IntPtr.Zero);
+
+                    BITMAPINFO bmi = new BITMAPINFO();
+                    bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                    bmi.bmiHeader.biWidth = size;
+                    bmi.bmiHeader.biHeight = -size; // Top-down DIB matches GDI+ scanline order
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+
+                    IntPtr bits;
+                    _hBmp = CreateDIBSection(MemDC, ref bmi, DIB_RGB_COLORS, out bits, IntPtr.Zero, 0);
+                    _oldBmp = SelectObject(MemDC, _hBmp);
+
+                    Bitmap = new Bitmap(size, size, size * 4, PixelFormat.Format32bppPArgb, bits);
+                    Graphics = Graphics.FromImage(Bitmap);
+                    Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                }
+
+                public void Dispose()
+                {
+                    Graphics.Dispose();
+                    Bitmap.Dispose();
+                    if (MemDC != IntPtr.Zero)
+                    {
+                        if (_oldBmp != IntPtr.Zero)
+                        {
+                            SelectObject(MemDC, _oldBmp);
+                            _oldBmp = IntPtr.Zero;
+                        }
+                        if (_hBmp != IntPtr.Zero)
+                        {
+                            DeleteObject(_hBmp);
+                            _hBmp = IntPtr.Zero;
+                        }
+                        DeleteDC(MemDC);
+                    }
+                }
+            }
+
             private static SwipeIndicatorForm _form;
             private static System.Windows.Forms.Timer _timer;
             private static readonly Stopwatch _animStopwatch = new Stopwatch();
+
+            private static DibSurface _backStatic;
+            private static DibSurface _fwdStatic;
+            private static DibSurface _animScratch;
+
+            private static readonly SolidBrush _outerBrush = new SolidBrush(Color.FromArgb(110, 15, 29, 56));
+            private static readonly SolidBrush _innerBrush = new SolidBrush(Color.FromArgb(255, 26, 115, 232));
+            private static readonly Pen _arrowPen = CreateArrowPen();
+            private static readonly PointF[] _arrowPts = new PointF[3];
 
             private static bool _goForward;
             private static int _startX;
             private static int _endX;
             private static int _targetY;
-            private const int BADGE_SIZE = 80;
+            private static int _badgeSize = 80;
+            private static int _currentDpi = 96;
+            private static bool _timerPeriodRaised = false;
+            private static IntPtr _pendingTargetHwnd = IntPtr.Zero;
+            private static bool _pendingGoForward = false;
+            private static readonly Action _triggerPendingDelegate = TriggerPendingAnimation;
+
+            private const int BASE_BADGE_DIP = 80;
             private const float TOTAL_ANIM_MS = 320f;
+
+            public static int BadgeSize { get { return _badgeSize; } }
+            public static int CurrentDpi { get { return _currentDpi; } }
+
+            private static Pen CreateArrowPen()
+            {
+                Pen pen = new Pen(Color.White, 2.8f);
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                return pen;
+            }
+
+            private static int QueryDpi(IntPtr hwnd)
+            {
+                try
+                {
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        uint dpi = GetDpiForWindow(hwnd);
+                        if (dpi >= 72 && dpi <= 480) return (int)dpi;
+                    }
+                }
+                catch
+                {
+                }
+                return 96;
+            }
 
             public static void Initialize()
             {
@@ -1007,12 +1328,61 @@ namespace HotCornersDaemon
                         IntPtr handle = _form.Handle; // Ensure window handle is created
                         ShowWindow(handle, SW_HIDE);
 
-                        _timer = new System.Windows.Forms.Timer { Interval = 15 };
+                        _timer = new System.Windows.Forms.Timer { Interval = 7 }; // ~144 Hz while active
                         _timer.Tick += OnTimerTick;
                     }
+                    RefreshDpiResources();
                 }
                 catch
                 {
+                }
+            }
+
+            public static void RefreshDpiResources()
+            {
+                if (_form == null || _form.IsDisposed) return;
+
+                int dpi = QueryDpi(_form.Handle);
+                int newSize = (BASE_BADGE_DIP * dpi + 48) / 96;
+                if (newSize < 48) newSize = 48;
+
+                if (_backStatic != null && _currentDpi == dpi && _badgeSize == newSize)
+                {
+                    return;
+                }
+
+                DisposeSurfaces();
+                _currentDpi = dpi;
+                _badgeSize = newSize;
+                _form.Size = new Size(newSize, newSize);
+
+                _backStatic = new DibSurface(newSize);
+                DrawBadge(_backStatic.Graphics, newSize, 1.0f, false);
+
+                _fwdStatic = new DibSurface(newSize);
+                DrawBadge(_fwdStatic.Graphics, newSize, 1.0f, true);
+
+                _animScratch = new DibSurface(newSize);
+            }
+
+            private static void DisposeSurfaces()
+            {
+                if (_backStatic != null) { _backStatic.Dispose(); _backStatic = null; }
+                if (_fwdStatic != null) { _fwdStatic.Dispose(); _fwdStatic = null; }
+                if (_animScratch != null) { _animScratch.Dispose(); _animScratch = null; }
+            }
+
+            private static void SetHighResTimer(bool enable)
+            {
+                if (enable && !_timerPeriodRaised)
+                {
+                    timeBeginPeriod(1);
+                    _timerPeriodRaised = true;
+                }
+                else if (!enable && _timerPeriodRaised)
+                {
+                    timeEndPeriod(1);
+                    _timerPeriodRaised = false;
                 }
             }
 
@@ -1025,21 +1395,51 @@ namespace HotCornersDaemon
 
                 try
                 {
-                    _listenerWindow.BeginInvoke(new Action(() =>
+                    if (!_listenerWindow.InvokeRequired)
                     {
                         TriggerAnimation(targetHwnd, goForward);
-                    }));
+                    }
+                    else
+                    {
+                        _pendingTargetHwnd = targetHwnd;
+                        _pendingGoForward = goForward;
+                        _listenerWindow.BeginInvoke(_triggerPendingDelegate);
+                    }
                 }
                 catch
                 {
                 }
             }
 
+            private static void TriggerPendingAnimation()
+            {
+                TriggerAnimation(_pendingTargetHwnd, _pendingGoForward);
+            }
+
             private static void TriggerAnimation(IntPtr targetHwnd, bool goForward)
             {
-                if (_form == null || _form.IsDisposed)
+                if (_form == null || _form.IsDisposed || _backStatic == null || _fwdStatic == null || _animScratch == null)
                 {
                     return;
+                }
+
+                int targetDpi = QueryDpi(targetHwnd);
+                if (targetDpi != _currentDpi)
+                {
+                    int newSize = (BASE_BADGE_DIP * targetDpi + 48) / 96;
+                    if (newSize < 48) newSize = 48;
+                    if (newSize != _badgeSize)
+                    {
+                        DisposeSurfaces();
+                        _currentDpi = targetDpi;
+                        _badgeSize = newSize;
+                        _form.Size = new Size(newSize, newSize);
+                        _backStatic = new DibSurface(newSize);
+                        DrawBadge(_backStatic.Graphics, newSize, 1.0f, false);
+                        _fwdStatic = new DibSurface(newSize);
+                        DrawBadge(_fwdStatic.Graphics, newSize, 1.0f, true);
+                        _animScratch = new DibSurface(newSize);
+                    }
                 }
 
                 RECT r;
@@ -1049,35 +1449,36 @@ namespace HotCornersDaemon
                 }
 
                 _goForward = goForward;
+                int size = _badgeSize;
+                int marginY = (70 * _currentDpi + 48) / 96;
+                int offsetStart = (10 * _currentDpi + 48) / 96;
+                int offsetEnd = (32 * _currentDpi + 48) / 96;
 
-                // Vertical anchor: Align near mouse cursor inside window bounds, or window vertical center
                 POINT cursor;
                 if (GetCursorPos(out cursor) && cursor.Y >= r.Top && cursor.Y <= r.Bottom)
                 {
-                    _targetY = Math.Max(r.Top + 70, Math.Min(r.Bottom - 70 - BADGE_SIZE, cursor.Y - BADGE_SIZE / 2));
+                    _targetY = Math.Max(r.Top + marginY, Math.Min(r.Bottom - marginY - size, cursor.Y - size / 2));
                 }
                 else
                 {
-                    _targetY = (r.Top + r.Bottom) / 2 - BADGE_SIZE / 2;
+                    _targetY = (r.Top + r.Bottom) / 2 - size / 2;
                 }
 
-                // Horizontal anchor:
-                // Back (goForward = false): Pops from left edge of File Explorer (Swipe Left-to-Right)
-                // Forward (goForward = true): Pops from right edge of File Explorer (Swipe Right-to-Left)
                 if (!goForward)
                 {
-                    _startX = r.Left + 10;
-                    _endX = r.Left + 32;
+                    _startX = r.Left + offsetStart;
+                    _endX = r.Left + offsetEnd;
                 }
                 else
                 {
-                    _startX = r.Right - 10 - BADGE_SIZE;
-                    _endX = r.Right - 32 - BADGE_SIZE;
+                    _startX = r.Right - offsetStart - size;
+                    _endX = r.Right - offsetEnd - size;
                 }
 
                 _animStopwatch.Reset();
                 _animStopwatch.Start();
 
+                SetHighResTimer(true);
                 ShowWindow(_form.Handle, SW_SHOWNOACTIVATE);
                 _timer.Stop();
                 _timer.Start();
@@ -1090,181 +1491,121 @@ namespace HotCornersDaemon
             {
                 if (_form == null || _form.IsDisposed) return;
 
-                long elapsed = _animStopwatch.ElapsedMilliseconds;
-                float t = elapsed / TOTAL_ANIM_MS;
+                double elapsedMs = (_animStopwatch.ElapsedTicks * 1000.0) / Stopwatch.Frequency;
+                float t = (float)(elapsedMs / TOTAL_ANIM_MS);
 
                 if (t >= 1.0f)
                 {
                     _timer.Stop();
                     _animStopwatch.Stop();
+                    SetHighResTimer(false);
                     ShowWindow(_form.Handle, SW_HIDE);
                     return;
                 }
 
-                float scale;
                 float alpha;
                 float curX;
+                DibSurface surface;
 
-                // Phase 1: Snappy Pop In & Expand (0..100ms)
+                // Phase 1: Snappy Pop In & Expand (0..105ms) — draw into persistent scratch DIBSection
                 if (t <= 0.33f)
                 {
                     float p = t / 0.33f;
                     float ease = (float)Math.Sin(p * (Math.PI / 2.0));
-                    scale = 0.5f + 0.55f * ease; // 0.5 -> 1.05
+                    float scale = 0.5f + 0.55f * ease; // 0.5 -> 1.05
                     alpha = ease;
                     curX = _startX + (_endX - _startX) * ease;
+
+                    DrawBadge(_animScratch.Graphics, _badgeSize, scale, _goForward);
+                    surface = _animScratch;
                 }
-                // Phase 2: Settle & Confirmation Hold (100..180ms)
+                // Phase 2: Settle & Confirmation Hold (105..185ms) — zero pixel drawing, reuse static badge
                 else if (t <= 0.58f)
                 {
-                    scale = 1.0f;
                     alpha = 1.0f;
                     curX = _endX;
+                    surface = _goForward ? _fwdStatic : _backStatic;
                 }
-                // Phase 3: Fade Out & Gentle Drift (180..320ms)
+                // Phase 3: Fade Out & Gentle Drift (185..320ms) — zero pixel drawing, hardware alpha blend
                 else
                 {
                     float p = (t - 0.58f) / 0.42f;
-                    scale = 1.0f - 0.12f * p;
+                    float driftPx = (10f * _currentDpi) / 96f;
                     alpha = 1.0f - p;
-                    curX = _endX + (_goForward ? -10f : 10f) * p;
+                    curX = _endX + (_goForward ? -driftPx : driftPx) * p;
+                    surface = _goForward ? _fwdStatic : _backStatic;
                 }
 
-                RenderBadge((int)curX, _targetY, BADGE_SIZE, scale, alpha, _goForward);
-            }
-
-            private static void RenderBadge(int x, int y, int size, float scale, float alpha, bool goForward)
-            {
-                if (alpha <= 0.01f || scale <= 0.01f)
+                int constAlpha = (int)(255f * alpha + 0.5f);
+                if (constAlpha <= 2)
                 {
-                    ShowWindow(_form.Handle, SW_HIDE);
                     return;
                 }
+                if (constAlpha > 255) constAlpha = 255;
 
-                using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                POINT ptDst = new POINT { X = (int)curX, Y = _targetY };
+                SIZE sz = new SIZE(_badgeSize, _badgeSize);
+                POINT ptSrc = new POINT { X = 0, Y = 0 };
+                BLENDFUNCTION blend = new BLENDFUNCTION
                 {
-                    using (Graphics g = Graphics.FromImage(bmp))
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    BlendOp = AC_SRC_OVER,
+                    BlendFlags = 0,
+                    SourceConstantAlpha = (byte)constAlpha,
+                    AlphaFormat = AC_SRC_ALPHA
+                };
 
-                        float cx = size / 2f;
-                        float cy = size / 2f;
+                UpdateLayeredWindow(_form.Handle, IntPtr.Zero, ref ptDst, ref sz, surface.MemDC, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            }
 
-                        // 1. Outer subtle dark translucent halo
-                        float outerRadius = 31f * scale;
-                        int outerAlpha = (int)(110 * alpha);
-                        if (outerAlpha > 255) outerAlpha = 255;
-                        if (outerAlpha > 0)
-                        {
-                            using (SolidBrush outerBrush = new SolidBrush(Color.FromArgb(outerAlpha, 15, 29, 56)))
-                            {
-                                g.FillEllipse(outerBrush, cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2);
-                            }
-                        }
+            private static void DrawBadge(Graphics g, int size, float scale, bool goForward)
+            {
+                g.Clear(Color.Transparent);
 
-                        // 2. Inner vibrant Chrome blue circle (#1A73E8)
-                        float innerRadius = 21f * scale;
-                        int innerAlpha = (int)(255 * alpha);
-                        if (innerAlpha > 255) innerAlpha = 255;
-                        if (innerAlpha > 0)
-                        {
-                            using (SolidBrush innerBrush = new SolidBrush(Color.FromArgb(innerAlpha, 26, 115, 232)))
-                            {
-                                g.FillEllipse(innerBrush, cx - innerRadius, cy - innerRadius, innerRadius * 2, innerRadius * 2);
-                            }
-                        }
+                float dpiScale = size / (float)BASE_BADGE_DIP;
+                float s = scale * dpiScale;
+                float cx = size * 0.5f;
+                float cy = size * 0.5f;
 
-                        // 3. Crisp white chevron arrow (< for Back, > for Forward)
-                        using (Pen pen = new Pen(Color.FromArgb(innerAlpha, 255, 255, 255), 2.8f * scale))
-                        {
-                            pen.StartCap = LineCap.Round;
-                            pen.EndCap = LineCap.Round;
-                            pen.LineJoin = LineJoin.Round;
+                // 1. Outer subtle dark translucent halo
+                float outerRadius = 31f * s;
+                g.FillEllipse(_outerBrush, cx - outerRadius, cy - outerRadius, outerRadius * 2f, outerRadius * 2f);
 
-                            float arrowOffset = 3.2f * scale;
-                            float arrowHeight = 6.8f * scale;
+                // 2. Inner vibrant Chrome blue circle (#1A73E8)
+                float innerRadius = 21f * s;
+                g.FillEllipse(_innerBrush, cx - innerRadius, cy - innerRadius, innerRadius * 2f, innerRadius * 2f);
 
-                            if (!goForward) // Back: <
-                            {
-                                PointF[] pts = new PointF[]
-                                {
-                                    new PointF(cx + arrowOffset * 0.7f, cy - arrowHeight),
-                                    new PointF(cx - arrowOffset, cy),
-                                    new PointF(cx + arrowOffset * 0.7f, cy + arrowHeight)
-                                };
-                                g.DrawLines(pen, pts);
-                            }
-                            else // Forward: >
-                            {
-                                PointF[] pts = new PointF[]
-                                {
-                                    new PointF(cx - arrowOffset * 0.7f, cy - arrowHeight),
-                                    new PointF(cx + arrowOffset, cy),
-                                    new PointF(cx - arrowOffset * 0.7f, cy + arrowHeight)
-                                };
-                                g.DrawLines(pen, pts);
-                            }
-                        }
-                    }
+                // 3. Crisp white chevron arrow (< for Back, > for Forward)
+                _arrowPen.Width = 2.8f * s;
+                float arrowOffset = 3.2f * s;
+                float arrowHeight = 6.8f * s;
 
-                    // Premultiply alpha for accurate Win32 UpdateLayeredWindow rendering
-                    BitmapData data = bmp.LockBits(
-                        new Rectangle(0, 0, size, size), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-                    int byteCount = Math.Abs(data.Stride) * size;
-                    byte[] pixels = new byte[byteCount];
-                    Marshal.Copy(data.Scan0, pixels, 0, byteCount);
-
-                    for (int i = 0; i < byteCount; i += 4)
-                    {
-                        byte a = pixels[i + 3];
-                        if (a < 255)
-                        {
-                            pixels[i]     = (byte)((pixels[i] * a + 127) / 255);
-                            pixels[i + 1] = (byte)((pixels[i + 1] * a + 127) / 255);
-                            pixels[i + 2] = (byte)((pixels[i + 2] * a + 127) / 255);
-                        }
-                    }
-
-                    Marshal.Copy(pixels, 0, data.Scan0, byteCount);
-                    bmp.UnlockBits(data);
-
-                    IntPtr sdc = GetDC(IntPtr.Zero);
-                    IntPtr mdc = CreateCompatibleDC(sdc);
-                    IntPtr hbm = bmp.GetHbitmap(Color.FromArgb(0));
-                    IntPtr old = SelectObject(mdc, hbm);
-
-                    POINT ptDst = new POINT { X = x, Y = y };
-                    SIZE sz = new SIZE(size, size);
-                    POINT ptSrc = new POINT { X = 0, Y = 0 };
-                    BLENDFUNCTION blend = new BLENDFUNCTION
-                    {
-                        BlendOp = AC_SRC_OVER,
-                        BlendFlags = 0,
-                        SourceConstantAlpha = 255,
-                        AlphaFormat = AC_SRC_ALPHA
-                    };
-
-                    UpdateLayeredWindow(_form.Handle, sdc, ref ptDst, ref sz, mdc, ref ptSrc, 0, ref blend, ULW_ALPHA);
-
-                    SelectObject(mdc, old);
-                    DeleteObject(hbm);
-                    DeleteDC(mdc);
-                    ReleaseDC(IntPtr.Zero, sdc);
+                if (!goForward) // Back: <
+                {
+                    _arrowPts[0] = new PointF(cx + arrowOffset * 0.7f, cy - arrowHeight);
+                    _arrowPts[1] = new PointF(cx - arrowOffset, cy);
+                    _arrowPts[2] = new PointF(cx + arrowOffset * 0.7f, cy + arrowHeight);
                 }
+                else // Forward: >
+                {
+                    _arrowPts[0] = new PointF(cx - arrowOffset * 0.7f, cy - arrowHeight);
+                    _arrowPts[1] = new PointF(cx + arrowOffset, cy);
+                    _arrowPts[2] = new PointF(cx - arrowOffset * 0.7f, cy + arrowHeight);
+                }
+                g.DrawLines(_arrowPen, _arrowPts);
             }
 
             public static void Dispose()
             {
                 try
                 {
+                    SetHighResTimer(false);
                     if (_timer != null)
                     {
                         _timer.Stop();
                         _timer.Dispose();
                         _timer = null;
                     }
+                    DisposeSurfaces();
                     if (_form != null)
                     {
                         _form.Dispose();
@@ -1291,7 +1632,7 @@ namespace HotCornersDaemon
                 rid[0].hwndTarget = hwndTarget;
 
                 _rawTouchpadRegistered = RegisterRawInputDevices(
-                    rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                    rid, 1, RAWINPUTDEVICE_SIZE);
                 return _rawTouchpadRegistered;
             }
             catch
@@ -1331,6 +1672,7 @@ namespace HotCornersDaemon
             }
 
             int logicalRangeX = 0;
+            bool hasContactCount = false;
             List<ushort> collections = new List<ushort>();
 
             ushort numValCaps = caps.NumberInputValueCaps;
@@ -1347,9 +1689,18 @@ namespace HotCornersDaemon
                             collections.Add(lc);
                         }
 
-                        ushort usage = valCaps[i].UsageMin;
+                        ushort uMin = valCaps[i].UsageMin;
+                        ushort uMax = valCaps[i].IsRange ? valCaps[i].UsageMax : uMin;
+                        if (lc == 0 &&
+                            valCaps[i].UsagePage == HID_USAGE_PAGE_DIGITIZER &&
+                            uMin <= HID_USAGE_DIGITIZER_CONTACT_COUNT &&
+                            uMax >= HID_USAGE_DIGITIZER_CONTACT_COUNT)
+                        {
+                            hasContactCount = true;
+                        }
+
                         if (valCaps[i].UsagePage == HID_USAGE_PAGE_GENERIC &&
-                            usage == HID_USAGE_GENERIC_X &&
+                            uMin == HID_USAGE_GENERIC_X &&
                             valCaps[i].LogicalMax > valCaps[i].LogicalMin)
                         {
                             logicalRangeX = valCaps[i].LogicalMax - valCaps[i].LogicalMin;
@@ -1370,6 +1721,7 @@ namespace HotCornersDaemon
                 PreparsedData = preparsedPtr,
                 LinkCollections = collections.ToArray(),
                 HasButtonCaps = (caps.NumberInputButtonCaps > 0),
+                HasContactCount = hasContactCount,
                 SwipeThresholdX = thresholdX,
                 SwipeResetReverseX = thresholdX / 2
             };
@@ -1386,7 +1738,7 @@ namespace HotCornersDaemon
             }
 
             uint dwSize = 0;
-            uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+            uint headerSize = RAWINPUTHEADER_SIZE;
             if (GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref dwSize, headerSize) != 0 || dwSize == 0)
             {
                 return;
@@ -1407,11 +1759,14 @@ namespace HotCornersDaemon
                 return;
             }
 
-            RAWINPUTHEADER header = (RAWINPUTHEADER)Marshal.PtrToStructure(_rawInputBuffer, typeof(RAWINPUTHEADER));
-            if (header.dwType != RIM_TYPEHID)
+            // Zero-alloc RAWINPUTHEADER read (dwType=0, dwSize=4, hDevice=8)
+            uint dwType = unchecked((uint)Marshal.ReadInt32(_rawInputBuffer, 0));
+            if (dwType != RIM_TYPEHID)
             {
                 return;
             }
+
+            IntPtr hDevice = Marshal.ReadIntPtr(_rawInputBuffer, 8);
 
             int hidSizeOffset = (int)headerSize;
             int dwSizeHid = Marshal.ReadInt32(_rawInputBuffer, hidSizeOffset);
@@ -1423,7 +1778,7 @@ namespace HotCornersDaemon
                 return;
             }
 
-            TouchpadDeviceCache cache = GetOrBuildDeviceCache(header.hDevice);
+            TouchpadDeviceCache cache = GetOrBuildDeviceCache(hDevice);
             if (cache == null || cache.LinkCollections.Length == 0)
             {
                 return;
@@ -1447,11 +1802,40 @@ namespace HotCornersDaemon
             TouchpadDeviceCache cache, IntPtr reportPtr, uint reportLen, long nowMs)
         {
             uint contactCount = 0;
-            HidP_GetUsageValue(
+            int ccStatus = HidP_GetUsageValue(
                 HidP_Input, HID_USAGE_PAGE_DIGITIZER, 0, HID_USAGE_DIGITIZER_CONTACT_COUNT,
                 out contactCount, cache.PreparsedData, reportPtr, reportLen);
 
-            if (contactCount >= 3)
+            // Fast short-circuits for parallel-mode precision touchpads (2+ link collections)
+            bool parallelTrusted = cache.HasContactCount && cache.LinkCollections.Length >= 2 && ccStatus == HIDP_STATUS_SUCCESS;
+            if (parallelTrusted)
+            {
+                if (contactCount == 0)
+                {
+                    if (_activeFingerCount > 0 || _twoFingerLocked || _gestureDisqualified || _gestureFiredInSession)
+                    {
+                        ResetTrackedTouchSession();
+                    }
+                    return;
+                }
+
+                if (contactCount >= 3)
+                {
+                    _gestureDisqualified = true;
+                    return;
+                }
+
+                if (_gestureDisqualified)
+                {
+                    return;
+                }
+
+                if (contactCount == 1 && !_twoFingerLocked && _activeFingerCount == 0)
+                {
+                    return;
+                }
+            }
+            else if (contactCount >= 3)
             {
                 _gestureDisqualified = true;
             }
@@ -1530,6 +1914,7 @@ namespace HotCornersDaemon
                     if ((nowMs - _fingers[s].LastSeenMs) > 110)
                     {
                         _fingers[s].Active = false;
+                        _activeFingerCount--;
                     }
                     else
                     {
@@ -1539,6 +1924,7 @@ namespace HotCornersDaemon
                     }
                 }
             }
+            _activeFingerCount = activeCount;
 
             if (activeCount == 0)
             {
@@ -1557,6 +1943,22 @@ namespace HotCornersDaemon
                 // Lock clean start anchors at the exact instant 2 fingers are concurrently active
                 if (!_twoFingerLocked)
                 {
+                    POINT cursorPt;
+                    if (!GetCursorPos(out cursorPt))
+                    {
+                        _gestureDisqualified = true;
+                        return;
+                    }
+
+                    IntPtr explorerHwnd = GetExplorerWindowTarget(cursorPt);
+                    if (explorerHwnd == IntPtr.Zero)
+                    {
+                        // Non-Explorer 2-finger gesture (e.g. browser/editor scroll): skip parsing until lift
+                        _gestureDisqualified = true;
+                        return;
+                    }
+
+                    _sessionExplorerHwnd = explorerHwnd;
                     _twoFingerLocked = true;
                     _fingers[idx0].StartX = _fingers[idx0].CurX;
                     _fingers[idx0].StartY = _fingers[idx0].CurY;
@@ -1621,14 +2023,10 @@ namespace HotCornersDaemon
                     // Swipe Right-to-Left (avgDx < 0) -> Forward (goForward = true)
                     bool goForward = (avgDx < 0);
 
-                    POINT cursorPt;
-                    if (GetCursorPos(out cursorPt))
+                    IntPtr explorerHwnd = _sessionExplorerHwnd;
+                    if (explorerHwnd != IntPtr.Zero)
                     {
-                        IntPtr explorerHwnd = GetExplorerWindowTarget(cursorPt);
-                        if (explorerHwnd != IntPtr.Zero)
-                        {
-                            NavigateExplorerHistoryAsync(explorerHwnd, goForward, nowMs);
-                        }
+                        NavigateExplorerHistoryAsync(explorerHwnd, goForward, nowMs);
                     }
                 }
             }
@@ -1665,6 +2063,7 @@ namespace HotCornersDaemon
                 _fingers[freeSlot].CurX = x;
                 _fingers[freeSlot].CurY = y;
                 _fingers[freeSlot].LastSeenMs = nowMs;
+                _activeFingerCount++;
             }
         }
 
@@ -1675,6 +2074,7 @@ namespace HotCornersDaemon
                 if (_fingers[i].Active && _fingers[i].ContactId == contactId)
                 {
                     _fingers[i].Active = false;
+                    if (_activeFingerCount > 0) _activeFingerCount--;
                     return;
                 }
             }
@@ -1686,6 +2086,8 @@ namespace HotCornersDaemon
             {
                 _fingers[i].Active = false;
             }
+            _activeFingerCount = 0;
+            _sessionExplorerHwnd = IntPtr.Zero;
             _twoFingerLocked = false;
             _gestureDisqualified = false;
             _gestureFiredInSession = false;
@@ -1703,15 +2105,15 @@ namespace HotCornersDaemon
 
                 if (msg == WM_MOUSEMOVE && _enableTopLeft)
                 {
-                    MSLLHOOKSTRUCT hookStruct = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-
-                    if ((hookStruct.flags & LLMHF_INJECTED) != 0)
+                    // Zero-alloc MSLLHOOKSTRUCT read (pt.X=0, pt.Y=4, flags=12)
+                    uint flags = unchecked((uint)Marshal.ReadInt32(lParam, 12));
+                    if ((flags & LLMHF_INJECTED) != 0)
                     {
                         return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
                     }
 
-                    int rawX = hookStruct.pt.X;
-                    int rawY = hookStruct.pt.Y;
+                    int rawX = Marshal.ReadInt32(lParam, 0);
+                    int rawY = Marshal.ReadInt32(lParam, 4);
 
                     int x = rawX < 0 ? 0 : (rawX >= _screenW ? _screenW - 1 : rawX);
                     int y = rawY < 0 ? 0 : (rawY >= _screenH ? _screenH - 1 : rawY);
@@ -1735,14 +2137,15 @@ namespace HotCornersDaemon
                 }
                 else if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
                 {
-                    MSLLHOOKSTRUCT hookStruct = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    if ((hookStruct.flags & LLMHF_INJECTED) == 0)
+                    uint flags = unchecked((uint)Marshal.ReadInt32(lParam, 12));
+                    if ((flags & LLMHF_INJECTED) == 0)
                     {
-                        short rawDelta = unchecked((short)((uint)hookStruct.mouseData >> 16));
+                        uint mouseData = unchecked((uint)Marshal.ReadInt32(lParam, 8));
+                        short rawDelta = unchecked((short)(mouseData >> 16));
                         long nowMs = (_Clock.ElapsedTicks * 1000L) / Stopwatch.Frequency;
 
-                        // Priority A: Task View Open -> Scroll switches Virtual Desktops
-                        if (_enableTaskViewScroll && IsTaskViewOpen())
+                        // Priority A: Task View Open -> Scroll switches Virtual Desktops (cached bool, zero syscalls)
+                        if (_enableTaskViewScroll && _isTaskViewOpen)
                         {
                             if (rawDelta != 0)
                             {
@@ -1778,7 +2181,8 @@ namespace HotCornersDaemon
                         if (msg == WM_MOUSEHWHEEL && _enableExplorerSwipe && rawDelta != 0 &&
                             (nowMs - _lastRawTouchpadTick) > 200)
                         {
-                            IntPtr explorerHwnd = GetExplorerWindowTarget(hookStruct.pt);
+                            POINT pt = new POINT { X = Marshal.ReadInt32(lParam, 0), Y = Marshal.ReadInt32(lParam, 4) };
+                            IntPtr explorerHwnd = GetExplorerWindowTarget(pt);
                             if (explorerHwnd != IntPtr.Zero)
                             {
                                 if ((nowMs - _lastExplorerWheelTick) > EXPLORER_SWIPE_RESET_MS ||
@@ -1848,8 +2252,9 @@ namespace HotCornersDaemon
         {
             if (nCode >= 0)
             {
-                KBDLLHOOKSTRUCT kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                if ((kbd.flags & LLKHF_INJECTED) != 0)
+                // Zero-alloc KBDLLHOOKSTRUCT read (vkCode=0, flags=8)
+                uint flags = unchecked((uint)Marshal.ReadInt32(lParam, 8));
+                if ((flags & LLKHF_INJECTED) != 0)
                 {
                     return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
                 }
@@ -1857,12 +2262,12 @@ namespace HotCornersDaemon
                 int msg = wParam.ToInt32();
                 bool isKeyDown = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
                 bool isKeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
-                uint vk = kbd.vkCode;
+                uint vk = unchecked((uint)Marshal.ReadInt32(lParam, 0));
 
                 // 1. F1 -> Quick Alt+Tab + Release
                 if (_enableF1AltTab && vk == VK_F1)
                 {
-                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f1Down, TriggerQuickAltTabAsync))
+                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f1Down, _actionAltTab))
                     {
                         return (IntPtr)1;
                     }
@@ -1871,14 +2276,14 @@ namespace HotCornersDaemon
                 // 2. F9 / F10 -> Previous / Next Virtual Desktop
                 if (_enableF9F10Desktop && vk == VK_F9)
                 {
-                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f9Down, () => SwitchVirtualDesktopAsync(false)))
+                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f9Down, _actionDesktopLeft))
                     {
                         return (IntPtr)1;
                     }
                 }
                 if (_enableF9F10Desktop && vk == VK_F10)
                 {
-                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f10Down, () => SwitchVirtualDesktopAsync(true)))
+                    if (HandleTriggerOnceKey(isKeyDown, isKeyUp, ref _f10Down, _actionDesktopRight))
                     {
                         return (IntPtr)1;
                     }
@@ -1887,11 +2292,12 @@ namespace HotCornersDaemon
                 // 3. Volume Down / Volume Up -> Left / Right Arrow (supports hold & repeat)
                 if (_enableVolArrows && (vk == VK_VOLUME_DOWN || vk == VK_VOLUME_UP))
                 {
-                    ushort targetArrow = (vk == VK_VOLUME_UP) ? VK_RIGHT : VK_LEFT;
                     if (isKeyDown || isKeyUp)
                     {
-                        INPUT[] inp = new INPUT[] { MakeKeyInput(targetArrow, isKeyDown, true) };
-                        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+                        INPUT[] inp = (vk == VK_VOLUME_UP)
+                            ? (isKeyDown ? _inpVolRightDown : _inpVolRightUp)
+                            : (isKeyDown ? _inpVolLeftDown : _inpVolLeftUp);
+                        SendInput(1, inp, INPUT_SIZE);
                         return (IntPtr)1;
                     }
                 }
@@ -1938,51 +2344,124 @@ namespace HotCornersDaemon
             };
         }
 
+        internal static void RebuildStaticInputs()
+        {
+            _inpAltTab = new INPUT[]
+            {
+                MakeKeyInput(VK_LMENU, true, false),
+                MakeKeyInput(VK_TAB, true, false),
+                MakeKeyInput(VK_TAB, false, false),
+                MakeKeyInput(VK_LMENU, false, false)
+            };
+
+            _inpDesktopLeft = new INPUT[]
+            {
+                MakeKeyInput(VK_LCONTROL, true, false),
+                MakeKeyInput(VK_LWIN, true, false),
+                MakeKeyInput(VK_LEFT, true, true),
+                MakeKeyInput(VK_LEFT, false, true),
+                MakeKeyInput(VK_LWIN, false, false),
+                MakeKeyInput(VK_LCONTROL, false, false)
+            };
+
+            _inpDesktopRight = new INPUT[]
+            {
+                MakeKeyInput(VK_LCONTROL, true, false),
+                MakeKeyInput(VK_LWIN, true, false),
+                MakeKeyInput(VK_RIGHT, true, true),
+                MakeKeyInput(VK_RIGHT, false, true),
+                MakeKeyInput(VK_LWIN, false, false),
+                MakeKeyInput(VK_LCONTROL, false, false)
+            };
+
+            _inpTaskView = new INPUT[]
+            {
+                MakeKeyInput(VK_LWIN, true, false),
+                MakeKeyInput(VK_TAB, true, false),
+                MakeKeyInput(VK_TAB, false, false),
+                MakeKeyInput(VK_LWIN, false, false)
+            };
+
+            _inpWindowSwitcher = new INPUT[]
+            {
+                MakeKeyInput(VK_LCONTROL, true, false),
+                MakeKeyInput(VK_LMENU, true, false),
+                MakeKeyInput(VK_TAB, true, false),
+                MakeKeyInput(VK_TAB, false, false),
+                MakeKeyInput(VK_LMENU, false, false),
+                MakeKeyInput(VK_LCONTROL, false, false)
+            };
+
+            _inpVolLeftDown = new INPUT[] { MakeKeyInput(VK_LEFT, true, true) };
+            _inpVolLeftUp = new INPUT[] { MakeKeyInput(VK_LEFT, false, true) };
+            _inpVolRightDown = new INPUT[] { MakeKeyInput(VK_RIGHT, true, true) };
+            _inpVolRightUp = new INPUT[] { MakeKeyInput(VK_RIGHT, false, true) };
+
+            _inpReleaseModifiers = new INPUT[]
+            {
+                MakeKeyInput(VK_MENU, false),
+                MakeKeyInput(VK_LMENU, false),
+                MakeKeyInput(VK_RMENU, false),
+                MakeKeyInput(VK_LWIN, false),
+                MakeKeyInput(VK_RWIN, false),
+                MakeKeyInput(VK_CONTROL, false),
+                MakeKeyInput(VK_LCONTROL, false),
+                MakeKeyInput(VK_RCONTROL, false),
+                MakeKeyInput(VK_SHIFT, false),
+                MakeKeyInput(VK_LSHIFT, false),
+                MakeKeyInput(VK_RSHIFT, false),
+                MakeKeyInput(VK_TAB, false)
+            };
+        }
+
+        private static void SendInputSafe(INPUT[] seq)
+        {
+            try
+            {
+                SendInput((uint)seq.Length, seq, INPUT_SIZE);
+            }
+            catch
+            {
+                ReleaseStuckModifiers();
+            }
+        }
+
+        private static void SendAltTabWork(object state) { SendInputSafe(_inpAltTab); }
+        private static void SendDesktopLeftWork(object state) { SendInputSafe(_inpDesktopLeft); }
+        private static void SendDesktopRightWork(object state) { SendInputSafe(_inpDesktopRight); }
+        private static void SendTaskViewWork(object state) { SendInputSafe(_inpTaskView); }
+
+        private static void SendWindowSwitcherWork(object state)
+        {
+            try
+            {
+                RepairTaskSwitchingIfMinimized(false);
+                SendInput((uint)_inpWindowSwitcher.Length, _inpWindowSwitcher, INPUT_SIZE);
+            }
+            catch
+            {
+                ReleaseStuckModifiers();
+            }
+        }
+
         private static void TriggerQuickAltTabAsync()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
-            {
-                try
-                {
-                    INPUT[] seq = new INPUT[]
-                    {
-                        MakeKeyInput(VK_LMENU, true, false),
-                        MakeKeyInput(VK_TAB, true, false),
-                        MakeKeyInput(VK_TAB, false, false),
-                        MakeKeyInput(VK_LMENU, false, false)
-                    };
-                    SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
-                }
-                catch
-                {
-                    ReleaseStuckModifiers();
-                }
-            });
+            ThreadPool.QueueUserWorkItem(_wcAltTab);
+        }
+
+        private static void TriggerDesktopLeftAsync()
+        {
+            ThreadPool.QueueUserWorkItem(_wcDesktopLeft);
+        }
+
+        private static void TriggerDesktopRightAsync()
+        {
+            ThreadPool.QueueUserWorkItem(_wcDesktopRight);
         }
 
         private static void SwitchVirtualDesktopAsync(bool goRight)
         {
-            ThreadPool.QueueUserWorkItem((state) =>
-            {
-                try
-                {
-                    ushort arrowKey = goRight ? VK_RIGHT : VK_LEFT;
-                    INPUT[] seq = new INPUT[]
-                    {
-                        MakeKeyInput(VK_LCONTROL, true, false),
-                        MakeKeyInput(VK_LWIN, true, false),
-                        MakeKeyInput(arrowKey, true, true),
-                        MakeKeyInput(arrowKey, false, true),
-                        MakeKeyInput(VK_LWIN, false, false),
-                        MakeKeyInput(VK_LCONTROL, false, false)
-                    };
-                    SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
-                }
-                catch
-                {
-                    ReleaseStuckModifiers();
-                }
-            });
+            ThreadPool.QueueUserWorkItem(goRight ? _wcDesktopRight : _wcDesktopLeft);
         }
 
         private static void TriggerTopLeftAsync()
@@ -1992,74 +2471,18 @@ namespace HotCornersDaemon
                 return;
             }
 
-            CornerAction action = _topLeftAction;
-            ThreadPool.QueueUserWorkItem((state) =>
-            {
-                try
-                {
-                    if (action == CornerAction.TaskView)
-                    {
-                        Type shellType = Type.GetTypeFromProgID("Shell.Application");
-                        if (shellType != null)
-                        {
-                            object shell = Activator.CreateInstance(shellType);
-                            shellType.InvokeMember("WindowSwitcher", System.Reflection.BindingFlags.InvokeMethod, null, shell, null);
-                            Marshal.ReleaseComObject(shell);
-                        }
-                        else
-                        {
-                            INPUT[] seq = new INPUT[]
-                            {
-                                MakeKeyInput(VK_LWIN, true),
-                                MakeKeyInput(VK_TAB, true),
-                                MakeKeyInput(VK_TAB, false),
-                                MakeKeyInput(VK_LWIN, false)
-                            };
-                            SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
-                        }
-                    }
-                    else
-                    {
-                        RepairTaskSwitchingIfMinimized(false);
-                        INPUT[] seq = new INPUT[]
-                        {
-                            MakeKeyInput(VK_LCONTROL, true),
-                            MakeKeyInput(VK_LMENU, true),
-                            MakeKeyInput(VK_TAB, true),
-                            MakeKeyInput(VK_TAB, false),
-                            MakeKeyInput(VK_LMENU, false),
-                            MakeKeyInput(VK_LCONTROL, false)
-                        };
-                        SendInput((uint)seq.Length, seq, Marshal.SizeOf(typeof(INPUT)));
-                    }
-                }
-                catch
-                {
-                    ReleaseStuckModifiers();
-                }
-            });
+            ThreadPool.QueueUserWorkItem(_topLeftAction == CornerAction.TaskView ? _wcTaskView : _wcWindowSwitcher);
         }
 
         internal static void ReleaseStuckModifiers()
         {
             try
             {
-                INPUT[] upSeq = new INPUT[]
+                INPUT[] upSeq = _inpReleaseModifiers;
+                if (upSeq != null)
                 {
-                    MakeKeyInput(VK_MENU, false),
-                    MakeKeyInput(VK_LMENU, false),
-                    MakeKeyInput(VK_RMENU, false),
-                    MakeKeyInput(VK_LWIN, false),
-                    MakeKeyInput(VK_RWIN, false),
-                    MakeKeyInput(VK_CONTROL, false),
-                    MakeKeyInput(VK_LCONTROL, false),
-                    MakeKeyInput(VK_RCONTROL, false),
-                    MakeKeyInput(VK_SHIFT, false),
-                    MakeKeyInput(VK_LSHIFT, false),
-                    MakeKeyInput(VK_RSHIFT, false),
-                    MakeKeyInput(VK_TAB, false)
-                };
-                SendInput((uint)upSeq.Length, upSeq, Marshal.SizeOf(typeof(INPUT)));
+                    SendInput((uint)upSeq.Length, upSeq, INPUT_SIZE);
+                }
             }
             catch
             {
@@ -2274,9 +2697,14 @@ namespace HotCornersDaemon
                 {
                     ProcessRawTouchpadInput(m.LParam);
                 }
-                else if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE)
+                else if (m.Msg == WM_INPUTLANGCHANGE)
+                {
+                    RebuildStaticInputs();
+                }
+                else if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE || m.Msg == WM_DPICHANGED)
                 {
                     UpdateScreenMetrics();
+                    SwipeIndicatorOverlay.RefreshDpiResources();
                     RepairTaskSwitchingIfMinimized(false);
                     RegisterTouchpadRawInput(this.Handle);
                 }
@@ -2288,6 +2716,16 @@ namespace HotCornersDaemon
         {
             ReleaseStuckModifiers();
 
+            if (_showHideHook != IntPtr.Zero)
+            {
+                UnhookWinEvent(_showHideHook);
+                _showHideHook = IntPtr.Zero;
+            }
+            if (_cloakHook != IntPtr.Zero)
+            {
+                UnhookWinEvent(_cloakHook);
+                _cloakHook = IntPtr.Zero;
+            }
             if (_minimizeHook != IntPtr.Zero)
             {
                 UnhookWinEvent(_minimizeHook);
@@ -2357,7 +2795,12 @@ namespace HotCornersDaemon
             sb.AppendFormat("Shortcut F1 -> Alt+Tab  : {0}\r\n", _enableF1AltTab ? "ON" : "OFF");
             sb.AppendFormat("Shortcut F9/F10 -> Desk : {0}\r\n", _enableF9F10Desktop ? "ON" : "OFF");
             sb.AppendFormat("Shortcut Vol -> Arrows  : {0}\r\n", _enableVolArrows ? "ON" : "OFF");
-            sb.AppendFormat("Physical Screen Metrics : {0} x {1}\r\n", _screenW, _screenH);
+            sb.AppendFormat("Architecture / Process  : {0}-bit | Priority: {1}\r\n",
+                IntPtr.Size * 8, Process.GetCurrentProcess().PriorityClass);
+            sb.AppendFormat("Physical Screen Metrics : {0} x {1} (DPI: {2} | CachedBadge: {3}px)\r\n",
+                _screenW, _screenH, SwipeIndicatorOverlay.CurrentDpi, (80 * Math.Max(96, SwipeIndicatorOverlay.CurrentDpi) + 48) / 96);
+            sb.AppendFormat("Cached Window State     : TaskViewOpen={0} | FgIsExplorer={1}\r\n",
+                _isTaskViewOpen, _foregroundIsExplorer);
             sb.AppendFormat("Top-Left Hitbox         : {0} x {1} px (Hysteresis: {2}px, Cooldown: {3}ms)\r\n",
                 CORNER_W, CORNER_H, RESET_HYSTERESIS_PX, TRIGGER_COOLDOWN_MS);
             sb.AppendFormat("Bottom Corners          : DISABLED (100% Stock Windows Native)\r\n");
@@ -2366,7 +2809,7 @@ namespace HotCornersDaemon
             if (hTS != IntPtr.Zero)
             {
                 RECT r; GetWindowRect(hTS, out r);
-                WINDOWPLACEMENT wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
+                WINDOWPLACEMENT wp = new WINDOWPLACEMENT { length = WINDOWPLACEMENT_SIZE };
                 GetWindowPlacement(hTS, ref wp);
                 sb.AppendFormat("Task Switching HWND    : 0x{0:X} | Rect=({1},{2},{3},{4}) | showCmd={5} | IsIconic={6}\r\n",
                     hTS.ToInt64(), r.Left, r.Top, r.Right, r.Bottom, wp.showCmd, IsIconic(hTS));

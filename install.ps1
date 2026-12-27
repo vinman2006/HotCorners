@@ -56,40 +56,48 @@ if (Test-Path $sourceIco) {
     Copy-Item $sourceIco $targetIco -Force
 }
 
-if (Test-Path $sourceExe) {
-    Copy-Item $sourceExe $targetExe -Force
-    Write-Host "[+] Installed HotCorners.exe" -ForegroundColor Green
-} elseif (Test-Path $sourceCS) {
-    Write-Host "[*] Compiling HotCorners.cs using built-in Windows C# compiler..." -ForegroundColor Yellow
+if (Test-Path $sourceCS) {
+    Write-Host "[*] Compiling HotCorners.cs (x64 optimized) using built-in Windows C# compiler..." -ForegroundColor Yellow
     $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     if (-not (Test-Path $csc)) {
-        $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+        throw "64-bit .NET Framework 4.8 C# compiler not found at $csc."
     }
+    $cscArgs = @("/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/debug-")
     if (Test-Path $sourceIco) {
-        & $csc /target:winexe /optimize+ "/win32icon:$sourceIco" /out:$targetExe $targetCS | Out-Null
-    } else {
-        & $csc /target:winexe /optimize+ /out:$targetExe $targetCS | Out-Null
+        $cscArgs += "/win32icon:$sourceIco"
     }
-    Write-Host "[+] Compiled and installed HotCorners.exe" -ForegroundColor Green
+    $cscArgs += "/out:$targetExe"
+    $cscArgs += $targetCS
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "HotCorners.cs compilation failed with exit code $LASTEXITCODE."
+    }
+    Write-Host "[+] Compiled and installed x64 HotCorners.exe" -ForegroundColor Green
+} elseif (Test-Path $sourceExe) {
+    Copy-Item $sourceExe $targetExe -Force
+    Write-Host "[+] Installed prebuilt HotCorners.exe" -ForegroundColor Green
 } else {
     throw "Neither HotCorners.exe nor HotCorners.cs found in $sourceDir."
 }
 
-# 4. Create Startup Shortcut
+# 4. Register single auto-start entry in HKCU Run (avoids duplicate CLR launch & ~10s Startup folder delay)
 $startupDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup)
 $shortcutPath = Join-Path $startupDir "HotCorners.lnk"
-$wsh = New-Object -ComObject WScript.Shell
-$shortcut = $wsh.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $targetExe
-$shortcut.WorkingDirectory = $targetDir
-$shortcut.Description = "Smart Hot Corners for Windows 11"
-$shortcut.Save()
-Write-Host "[+] Configured Windows Startup shortcut: $shortcutPath" -ForegroundColor Green
+if (Test-Path $shortcutPath) {
+    Remove-Item $shortcutPath -Force -ErrorAction SilentlyContinue
+    Write-Host "[+] Removed legacy duplicate Startup shortcut: $shortcutPath" -ForegroundColor Green
+}
 
-# 5. Register in HKCU Run Key (redundant backup to startup folder)
 $runPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Set-ItemProperty -Path $runPath -Name 'SmartHotCorners' -Value "`"$targetExe`""
-Write-Host "[+] Registered in Windows Registry Run key." -ForegroundColor Green
+Write-Host "[+] Registered single startup entry in HKCU Run key." -ForegroundColor Green
+
+# 5. Keep HotCorners overlay on Power saving GPU (iGPU) when in Hybrid mode
+$gpuPrefPath = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+if (Test-Path $gpuPrefPath) {
+    Set-ItemProperty -Path $gpuPrefPath -Name $targetExe -Value 'GpuPreference=1;' -ErrorAction SilentlyContinue
+    Write-Host "[+] Set Power saving GPU preference for HotCorners.exe." -ForegroundColor Green
+}
 
 # 6. Launch the Hot Corners daemon immediately outside current job context
 $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = "`"$targetExe`""}
@@ -106,9 +114,10 @@ Write-Host "  🎉 Installation Complete! Hot Corners is now active!   " -Foregr
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Mappings:" -ForegroundColor White
-Write-Host "  ↖️  Top-Left Corner    --> Task View (Win + Tab)" -ForegroundColor Cyan
-Write-Host "  ↙️  Bottom-Left Corner --> Slide to Previous Desktop (Ctrl + Win + Left)" -ForegroundColor Cyan
-Write-Host "  ↘️  Bottom-Right Corner--> Slide to Next Desktop (Ctrl + Win + Right)" -ForegroundColor Cyan
+Write-Host "  ↖️  Top-Left Corner       --> Task View (Win + Tab) + Scroll Desktops" -ForegroundColor Cyan
+Write-Host "  🖐️  Explorer 2-Finger Swipe --> Back / Forward + Chrome-style indicator" -ForegroundColor Cyan
+Write-Host "  ⌨️  F1 / F9 / F10         --> Alt+Tab / Desktop Left / Desktop Right" -ForegroundColor Cyan
+Write-Host "  ⬇️  Bottom Corners        --> Untouched stock Windows native behavior" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "It will automatically start on every reboot." -ForegroundColor Yellow
 Write-Host ""

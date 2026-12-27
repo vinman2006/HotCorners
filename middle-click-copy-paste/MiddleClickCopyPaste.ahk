@@ -29,28 +29,46 @@ XiaomiRC_Init()
 
 ; --- Detection Helpers ---
 
+; Precomputed O(1) lookup maps & prefix list (replaces per-click RegExMatch calls)
+global g_TerminalClasses := Map()
+g_TerminalClasses.CaseSense := "Off"
+g_TerminalClasses.Set("ConsoleWindowClass", 1, "CASCADIA_HOSTING_WINDOW_CLASS", 1, "VirtualConsoleClass", 1)
+
+global g_TerminalProcs := Map()
+g_TerminalProcs.CaseSense := "Off"
+g_TerminalProcs.Set("cmd.exe", 1, "powershell.exe", 1, "pwsh.exe", 1, "windowsterminal.exe", 1, "mintty.exe", 1)
+
+global g_EditCtrlPrefixes := ["Edit", "RichEdit", "Scintilla", "TextBox", "Windows.UI.Core.CoreWindow"]
+
+IsEditControlClass(ctrlClass) {
+    global g_EditCtrlPrefixes
+    ctrlLen := StrLen(ctrlClass)
+    for _, prefix in g_EditCtrlPrefixes {
+        pLen := StrLen(prefix)
+        if (ctrlLen >= pLen && SubStr(ctrlClass, 1, pLen) = prefix)
+            return true
+    }
+    return false
+}
+
 ; Determines if mouse cursor or control is an editable text box / area
 IsOverTextBox() {
+    global g_TerminalClasses, g_TerminalProcs
     ; Check 1: Cursor is IBeam (universal indicator across Chrome, Edge, VS Code, Discord, Word, Notepad, etc.)
-    cur := A_Cursor
-    if (cur = "IBeam")
+    if (A_Cursor = "IBeam")
         return true
 
-    ; Check 2: Control class under cursor (Win32 Edit, RichEdit, Scintilla, etc.)
+    ; Check 2: Control class under cursor (Win32 Edit, RichEdit, Scintilla, etc. — ClassNN prefix match)
     try {
         MouseGetPos ,, &targetHwnd, &ctrlClass
-        if (ctrlClass != "") {
-            if RegExMatch(ctrlClass, "i)^(Edit|RichEdit|Scintilla|TextBox|Windows\.UI\.Core\.CoreWindow)")
-                return true
-        }
-        
-        ; Check 3: Terminal / Console windows & processes
-        targetClass := WinGetClass("ahk_id " . targetHwnd)
-        if RegExMatch(targetClass, "i)^(ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS|VirtualConsoleClass)")
+        if (ctrlClass != "" && IsEditControlClass(ctrlClass))
             return true
 
-        targetProc := WinGetProcessName("ahk_id " . targetHwnd)
-        if RegExMatch(targetProc, "i)^(cmd\.exe|powershell\.exe|WindowsTerminal\.exe|mintty\.exe)")
+        ; Check 3: Terminal / Console windows & processes (O(1) case-insensitive Map lookups)
+        if g_TerminalClasses.Has(WinGetClass("ahk_id " . targetHwnd))
+            return true
+
+        if g_TerminalProcs.Has(WinGetProcessName("ahk_id " . targetHwnd))
             return true
     } catch {
         ; Ignore any COM/Win32 errors during rapid movement
@@ -104,7 +122,7 @@ $MButton::
 
         ; Left-click to focus the text box and position the caret at the clicked point
         Click
-        Sleep 40
+        Sleep 20
 
         ; Check if clipboard has content
         if (A_Clipboard = "") {
@@ -169,7 +187,7 @@ $MButton::
 
     ; 1. Drag Selection: If mouse dragged > 6px horizontally or vertically while over text
     if ((distX > 6 || distY > 6) && g_wasIBeamDown) {
-        Sleep 50
+        Sleep 25
         Send "^c"
         ShowFeedback("📋 Copied!")
         return
@@ -177,7 +195,7 @@ $MButton::
 
     ; 2. Double-Click Selection: If user double-clicked word on text area
     if (cfg_DoubleClickToCopy && A_PriorHotkey = "~LButton Up" && A_TimeSincePriorHotkey < 380 && A_Cursor = "IBeam") {
-        Sleep 50
+        Sleep 25
         Send "^c"
         ShowFeedback("📋 Copied Word!")
         return
